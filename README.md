@@ -27,6 +27,42 @@ Every message in a Claude Code session re-sends the whole conversation. Claude's
 
 The Claude desktop app doesn't show how big a session's context is or how long it has been idle. **Context Badge** adds both to every session in the sidebar (the idle time when you hover it), and a timer once its cache has expired, so you can decide at a glance whether to `/compact`, start a fresh session, or get back to it while the cache is still warm.
 
+## What it saves
+
+While a session's cache is warm, a message re-reads the conversation at a twentieth of the input price. Once the cache has expired, the same message writes the whole conversation to the cache again at twice the input price: 40 times as much for the same reply. On a subscription, that comes out of your 5-hour and weekly limits.
+
+**One message into an expired session**, at API prices (December 2026, one-hour cache):
+
+| Context | Sonnet 5.5 | Opus 5.5 |
+|---|---|---|
+| 50k | $0.20 | $0.40 |
+| 126k | $0.50 | $1.01 |
+| 250k | $1.00 | $2.00 |
+| 500k | $2.00 | $4.00 |
+
+126k is the median context of a Claude Code request in a [University of Washington study](https://arxiv.org/abs/2606.30560) of 37 Claude Code users. Anthropic puts the average at [about $13 per developer per active day](https://code.claude.com/docs/en/costs), so one such message is 4% to 8% of an average day, and two of them (the next morning, after lunch) are 8% to 16%.
+
+**Measured in real logs**: the share of usage that went to processing a conversation again after a pause.
+
+| Who measured | Data | Share of usage |
+|---|---|---|
+| [University of Washington, TraceLab](https://arxiv.org/abs/2606.30560) (Jun 2026) | 37 Claude Code users, 2,676 sessions | up to 16% of cost: an upper bound, priced with the 5-minute cache |
+| [Samuel Lawrentz](https://samuellawrentz.com/blog/claude-code-cache-cold-starts/) (Sep 2026) | 30 days, 134 sessions | about 13% of cost: 16 returns after an hour or more made 29% of all cache writes |
+| [edubraqd](https://github.com/anthropics/claude-code/issues/94177) (Sep 2026) | 30 sessions, 3,203 requests | about 12% of cost: 19 returns made 43% of all cache writes |
+| [CryptoPunk Dz2](https://dev.to/cryptopunk_dz2_bd054446a6/prompt-cache-after-idle-time-what-our-claude-code-and-codex-logs-show-1622) (Nov 2026) | 500 sessions (465 of them Claude Code), 71,393 requests | 8.5% saved by a new session instead, counting only returns to sessions over 300k |
+
+The three individual analyses, all with the one-hour cache, average **11%**. At that rate, Anthropic's average developer ($150 to $250 a month at API prices) spends $17 to $28 a month on it; on a subscription it is about 12% more work before a limit. These are people who went looking for the cost in their own logs, mostly with large sessions. Nobody has published the figure for all users.
+
+**What to do when the badge changes.** In a [controlled test](https://github.com/inevolin/claude-code-usage-analysis) (Nov 2026, Opus 5.5, a 97k-token session), continuing after the cache had expired used 9.8 times what a new session used for the same fix (measured with the 5-minute cache; its author works out 11 times for the one-hour cache). `/compact` before the break brought that down to 2.5 times, and `/clear` with a three-line note to about 1. Anthropic's own advice is the same: [`/clear` between tasks, `/compact` before a break](https://claude.com/blog/maximizing-the-value-of-your-claude-code-sessions).
+
+- 🟠 **orange**: the cache expires within 15 minutes. Reply, or `/compact` now, while it is still cheap.
+- ⏱ **timer**: the cache has expired. Start a new session with a short note. In that test, `/compact` after the break cost as much as continuing.
+- **the number**: the bigger the context, the more both of these cost.
+
+**On Pro**, the same message takes five times the share of a limit that it takes on Max: [Max is 5 times Pro](https://claude.com/pricing), per 5 hours and per week.
+
+> **The author's own numbers**, from 51 days of transcripts on Max 5x (44,445 requests, mostly Opus 5.5, median context 233k at a return): 246 messages into expired sessions cost 9.8% of all usage, $1.94 each at API prices, as much as 20 ordinary requests. In the first hour back after a break of 3 hours or more, 22% of usage was re-processing. Replaying the same days with the badge followed (a new session on the timer above 100k, nothing carried past 250k) uses 13% to 18% less. Priced at API rates, that usage tracked the plan meter at $1.70 per 1% of the 5-hour limit, which puts a Pro window near $34: one message into an expired 126k session is then about 1.5% of it on Sonnet 5.5 and 3% on Opus 5.5.
+
 ## Features
 
 - **Context size per session**: the tokens in the conversation's latest turn (`290k`), read from Claude Code's own transcripts
