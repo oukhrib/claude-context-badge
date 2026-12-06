@@ -73,6 +73,9 @@ func TestBlockfileHelpers(t *testing.T) {
 	for key, want := range map[string]string{
 		"1/0/https://x.test/a.js": "https://x.test/a.js",
 		"1/0/_dk_https://claude.ai https://claude.ai https://x.test/a.js": "https://x.test/a.js",
+		"0/12/https://x.test/a.js":                                    "https://x.test/a.js",
+		"1/0/_dk_s_https://a.test https://a.test https://x.test/a.js": "https://x.test/a.js",
+		"https://x.test/a.js":                                         "https://x.test/a.js",
 	} {
 		if got := keyURL(key); got != want {
 			t.Errorf("keyURL(%q) = %q", key, got)

@@ -34,9 +34,12 @@ func TestRulesCheck(t *testing.T) {
 // useTempState points the files the helper keeps at a test folder, and finds no Claude.
 func useTempState(t *testing.T) string {
 	dir := t.TempDir()
-	oldState, oldRules, oldBadge := stateDir, rulesFile, userBadge
+	oldState, oldRules, oldBadge, oldKnown, oldBackup := stateDir, rulesFile, userBadge, knownFile, backupRoot
 	stateDir, rulesFile, userBadge = dir, filepath.Join(dir, "color-rules.json"), filepath.Join(dir, "badge.js")
-	t.Cleanup(func() { stateDir, rulesFile, userBadge = oldState, oldRules, oldBadge })
+	knownFile, backupRoot = filepath.Join(dir, "start-scripts.json"), filepath.Join(dir, "cache-backup")
+	t.Cleanup(func() {
+		stateDir, rulesFile, userBadge, knownFile, backupRoot = oldState, oldRules, oldBadge, oldKnown, oldBackup
+	})
 	t.Setenv("CTX_BADGE_PROFILES", filepath.Join(dir, "no-claude"))
 	return dir
 }
@@ -104,7 +107,7 @@ func TestRulesPage(t *testing.T) {
 	}
 	w := request("GET", "/rules?key="+rulesKey, host, nil, "")
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"key":"`+rulesKey+`"`) ||
-		!strings.Contains(w.Body.String(), `"rules":{"tokens":[50000,100000,300000],"minutes":[15,30,45]}`) ||
+		!strings.Contains(w.Body.String(), `"rules":{"tokens":[50000,100000,250000],"minutes":[15,45,60]}`) ||
 		strings.Contains(w.Body.String(), "/*DATA*/") || w.Header().Get("Access-Control-Allow-Origin") != "" ||
 		!strings.Contains(w.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") {
 		t.Fatalf("page: %d %v", w.Code, w.Header())

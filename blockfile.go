@@ -30,8 +30,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
 
 const (
@@ -770,19 +772,17 @@ func (c *bfCache) unpatch(key string, b *bfBackup) (bool, error) {
 	return true, c.replace(e, newInfo, newBody)
 }
 
-// bfLookup finds url in a blockfile cache, under either key it may have.
-func bfLookup(cacheDir, url string) (cacheEntry, bool) {
+// bfLookupKey finds the entry stored under key in a blockfile cache.
+func bfLookupKey(cacheDir, key string) (cacheEntry, bool) {
 	c, err := openBlockfile(cacheDir, false)
 	if err != nil {
 		return cacheEntry{}, false
 	}
 	defer c.close()
-	for _, k := range cacheKeys(url) {
-		if _, err := c.find(k); err == nil {
-			return cacheEntry{dir: cacheDir, key: k}, true
-		}
+	if _, err := c.find(key); err != nil {
+		return cacheEntry{}, false
 	}
-	return cacheEntry{}, false
+	return cacheEntry{dir: cacheDir, key: key}, true
 }
 
 func bfRead(ce cacheEntry) (*entry, error) {
@@ -802,57 +802,118 @@ func bfRead(ce cacheEntry) (*entry, error) {
 	return &entry{body: body, s0: info, enc: encodingOf(info)}, nil
 }
 
-// bfScripts lists the cached index-*.js entries, newest first.
-func bfScripts(cacheDir string) []cacheEntry {
+// bfStartScripts picks a blockfile cache's start-up scripts as a simple cache's index tells them (startup.go):
+// the core, from the imports of the scripts Claude ran last, then the carriers, from those it used since the
+// cache got the core and the files the current build names. Each entry keeps when it was last used, in its
+// rankings node: all are read (slow).
+func bfStartScripts(cacheDir string) []string {
 	c, err := openBlockfile(cacheDir, false)
 	if err != nil {
 		return nil
 	}
 	defer c.close()
-	type hit struct {
-		ce cacheEntry
-		t  uint64
+	type script struct {
+		e        *bfEntry
+		lastUsed int64 // µs since 1601
 	}
-	var hits []hit
+	var all []script
 	c.each(func(e *bfEntry) {
-		if scriptRE.MatchString(keyURL(e.key)) {
-			hits = append(hits, hit{cacheEntry{dir: cacheDir, key: e.key}, e.created()})
+		if claudeScript(keyURL(e.key)) {
+			// RankingsNode: last_used@0 last_modified@8 next@16 prev@20 contents@24 dirty@28 self_hash@32
+			if node, err := c.readStream(bfAddr(e.u32(8)), 36); err == nil {
+				all = append(all, script{e, int64(binary.LittleEndian.Uint64(node))})
+			}
 		}
 	})
-	sort.Slice(hits, func(i, j int) bool { return hits[i].t > hits[j].t })
-	out := make([]cacheEntry, len(hits))
-	for i, h := range hits {
-		out[i] = h.ce
-	}
-	return out
-}
-
-// keyURL is the URL in a cache key: "1/0/<url>", or "1/0/_dk_<site> <site> <url>" with a split cache.
-func keyURL(key string) string {
-	k := strings.TrimPrefix(key, "1/0/")
-	if strings.HasPrefix(k, "_dk_") {
-		k = k[strings.LastIndexByte(k, ' ')+1:]
-	}
-	return k
-}
-
-// bfPatchProfile patches a blockfile cache's start-up scripts. Returns waiting = some need the badge but
-// their Claude is open; they get it as soon as it quits.
-func bfPatchProfile(p profile, entries []cacheEntry, badge []byte) (done []string, waiting bool) {
-	tag := badgeTag(badge)
-	var todo []cacheEntry
-	for _, ce := range entries {
-		if e, err := ce.read(); err == nil {
-			if js, err := decode(e.body, e.enc); err == nil && !bytes.Contains(js, tag) {
-				todo = append(todo, ce)
+	sort.Slice(all, func(i, j int) bool { return all[i].lastUsed > all[j].lastUsed })
+	byKey := map[string]*bfEntry{}
+	var graph [][]string
+	for _, s := range all {
+		byKey[s.e.key] = s.e
+		if len(graph) < graphScripts && all[0].lastUsed-s.lastUsed <= week {
+			if js, err := c.script(s.e); err == nil {
+				graph = append(graph, imports(s.e.key, js))
 			}
 		}
 	}
-	if len(todo) == 0 {
+	core := mostImported(graph, func(k string) bool { return byKey[k] != nil })
+	made := func(e *bfEntry) time.Time {
+		if info, err := c.readStream(e.data(0), e.size(0)); err == nil {
+			if t := responseTime(info); !t.IsZero() {
+				return t
+			}
+		}
+		return indexTime(int64(e.created()))
+	}
+	var built time.Time // when the cache got the core: its newest script
+	for _, k := range core {
+		if t := made(byKey[k]); t.After(built) {
+			built = t
+		}
+	}
+	if built.IsZero() {
+		return core
+	}
+	since := built.UnixMicro() + unixEpoch - 30e6 // a little before: what the cache had may run first
+	var cands []candidate
+	named := map[string]bool{}
+	for _, s := range all {
+		if s.lastUsed < since {
+			break
+		}
+		e, got := s.e, made(s.e)
+		if ofBuild(got, built) {
+			if js, err := c.script(e); err == nil {
+				for _, n := range namesIn(js) {
+					named[n] = true
+				}
+			}
+		}
+		if size := int64(e.size(0) + e.size(1)); size <= carrierSize {
+			cands = append(cands, candidate{e.key, size, got, func() bool {
+				js, err := c.script(e)
+				return err == nil && standalone(js)
+			}})
+		}
+	}
+	return append(core, carriers(core, built, cands, named)...)
+}
+
+// script reads an entry's script, without the badge.
+func (c *bfCache) script(e *bfEntry) ([]byte, error) {
+	info, body, err := c.streams(e)
+	if err != nil {
+		return nil, err
+	}
+	js, err := decode(body, encodingOf(info))
+	if err != nil {
+		return nil, err
+	}
+	js, _ = withoutBadge(js)
+	return js, nil
+}
+
+// keyURL is the URL in a cache key: "1/0/<url>", or "1/0/_dk_<site> <site> <url>" with a split cache. (The
+// numbers vary with the request, and other markers than _dk_ may come before the sites; a URL has no spaces.)
+func keyURL(key string) string {
+	if i := strings.LastIndexByte(key, ' '); i >= 0 {
+		return key[i+1:]
+	}
+	return keyPrefixRE.ReplaceAllLiteralString(key, "")
+}
+
+var keyPrefixRE = regexp.MustCompile(`^[0-9]+/[0-9]+/`)
+
+// bfPatchProfile patches a blockfile cache's start-up scripts (entries), keeps the current badge in scripts
+// patched before that Claude used in the week before it last ran, and puts the originals of older ones back.
+// Returns waiting = some need the badge but their Claude is open; they get it as soon as it quits.
+func bfPatchProfile(p profile, entries []cacheEntry, badge []byte) (done []string, waiting bool) {
+	todo, old := bfChanges(p, entries, badgeTag(badge))
+	if len(todo) == 0 && len(old) == 0 {
 		return nil, false
 	}
 	if p.Running || profileLocked(p.Dir) {
-		return nil, true
+		return nil, len(todo) > 0
 	}
 	c, err := openBlockfile(p.cache(), true)
 	if errors.Is(err, errCacheInUse) {
@@ -862,16 +923,86 @@ func bfPatchProfile(p profile, entries []cacheEntry, badge []byte) (done []strin
 		return nil, false
 	}
 	defer c.close()
-	for _, ce := range todo {
-		changed, err := c.patch(ce.key, badge, p.backup())
+	for _, f := range old {
+		var b bfBackup
+		raw, err := os.ReadFile(f)
+		if err == nil {
+			err = json.Unmarshal(raw, &b)
+		}
+		if err == nil {
+			_, err = c.unpatch(b.Key, &b)
+		}
 		if err != nil {
-			logf("can't patch %s/%s: %v", p.Name, ce.name(), err)
+			logf("can't restore %s/%s: %v", p.Name, filepath.Base(f), err)
+			continue
+		}
+		os.Remove(f)
+	}
+	for _, key := range todo {
+		changed, err := c.patch(key, badge, p.backup())
+		if err != nil {
+			logf("can't patch %s/%s: %v", p.Name, baseName(key), err)
 			return done, false // stop at the first error; the next round retries
 		} else if changed {
-			done = append(done, p.Name+": "+ce.name())
+			done = append(done, p.Name+": "+baseName(key))
 		}
 	}
 	return done, false
+}
+
+// bfChanges finds what bfPatchProfile changes (reading only): the keys of the start-up scripts (entries)
+// and of scripts patched before (each has a backup) that Claude used in the week before it last ran
+// them, that lack the current badge (todo); and the backups of the other scripts patched before (old).
+func bfChanges(p profile, entries []cacheEntry, tag []byte) (todo, old []string) {
+	c, err := openBlockfile(p.cache(), false)
+	if err != nil {
+		return nil, nil
+	}
+	defer c.close()
+	lacks := func(e *bfEntry) bool {
+		info, body, err := c.streams(e)
+		if err != nil {
+			return false
+		}
+		js, err := decode(body, encodingOf(info))
+		return err == nil && !bytes.Contains(js, tag)
+	}
+	lastUsed := func(e *bfEntry) int64 {
+		if node, err := c.readStream(bfAddr(e.u32(8)), 36); err == nil {
+			return int64(binary.LittleEndian.Uint64(node))
+		}
+		return 0
+	}
+	current, newest := map[string]bool{}, int64(0)
+	for _, ce := range entries {
+		current[ce.key] = true
+		if e, err := c.find(ce.key); err == nil {
+			newest = max(newest, lastUsed(e))
+			if lacks(e) {
+				todo = append(todo, ce.key)
+			}
+		}
+	}
+	for _, f := range bfBackups(p.backup()) {
+		var b struct {
+			Key string `json:"key"`
+		}
+		raw, err := os.ReadFile(f)
+		if err != nil || json.Unmarshal(raw, &b) != nil || current[b.Key] {
+			continue
+		}
+		e, err := c.find(b.Key)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			old = append(old, f) // gone from the cache
+		case err != nil || newest == 0:
+		case newest-lastUsed(e) > week:
+			old = append(old, f)
+		case lacks(e):
+			todo = append(todo, b.Key)
+		}
+	}
+	return todo, old
 }
 
 // bfRestoreProfile puts back every backed-up original, plus any start-up script still carrying a badge.

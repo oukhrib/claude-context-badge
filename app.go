@@ -40,30 +40,43 @@ func logToFile() {
 	}
 }
 
+// startBackground serves the badge's data and keeps the badge in Claude's cache. Only the copy of Context
+// Badge that serves the data changes the cache: the badge gets its data from that one, and two copies (an
+// older one left running, say) would each put their own badge back, over and over.
 func startBackground() {
-	go serveLoop()
+	ln, err := net.Listen("tcp", "127.0.0.1:"+listenPort)
+	serving.Store(err == nil) // before appWatch starts
+	go serveLoop(ln, err)
 	go appWatch()
 }
 
-func serveLoop() {
+func serveLoop(ln net.Listener, err error) {
 	mux := http.NewServeMux()
 	routes(mux)
+	busy := false
 	for {
-		ln, err := net.Listen("tcp", "127.0.0.1:"+listenPort)
 		if err == nil {
+			if busy {
+				logf("serving: the other copy quit")
+				busy = false
+			}
+			appMu.Lock()
+			serveErr = ""
+			appMu.Unlock()
 			serving.Store(true)
 			err = http.Serve(ln, mux)
 			serving.Store(false)
 		}
+		if !busy { // once, not every 5 s
+			logf("serve: %v", err)
+			busy = true
+		}
 		appMu.Lock()
 		serveErr = fmt.Sprintf("Port %s is busy (another copy running?)", listenPort)
 		appMu.Unlock()
-		logf("serve: %v", err)
 		updateStatus()
 		time.Sleep(5 * time.Second)
-		appMu.Lock()
-		serveErr = ""
-		appMu.Unlock()
+		ln, err = net.Listen("tcp", "127.0.0.1:"+listenPort)
 	}
 }
 
@@ -76,6 +89,10 @@ func setNotice(s string) {
 func appWatch() {
 	updateStatus() // show the real state right away
 	for {
+		if !serving.Load() { // another copy has the port: Claude's cache is that one's (startBackground)
+			time.Sleep(5 * time.Second)
+			continue
+		}
 		var waiting bool
 		if !fileExists(offFlag) {
 			var done []string
@@ -95,9 +112,9 @@ func appWatch() {
 			waitForQuit(10 * time.Second)
 			continue
 		}
-		// Slow fallback for a Claude folder without the cached page; after the patch so it never delays it.
-		// When it finds a script, loop straight away to patch it.
-		if !findEntryScripts() {
+		// The slow search for start-up scripts (startup.go); after the patch so it never delays it.
+		// When it finds new ones, loop straight away to patch them.
+		if !findScripts() {
 			time.Sleep(10 * time.Second)
 		}
 	}
@@ -171,7 +188,9 @@ func togglePause() {
 	if fileExists(offFlag) {
 		os.Remove(offFlag)
 		restoreWaiting.Store(false)
-		patchAll(0)
+		if serving.Load() {
+			patchAll(0)
+		}
 		setNotice("Badge back on")
 	} else {
 		os.WriteFile(offFlag, nil, 0o644)

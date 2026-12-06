@@ -11,4 +11,4 @@ shot() { # file width height [chrome flags]
 }
 shot hero.html 1280 760
 shot menu.html 720 460
-shot rules.html 640 500 --force-dark-mode
+shot rules.html 640 550 --force-dark-mode

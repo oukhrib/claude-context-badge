@@ -45,6 +45,12 @@
   input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
   input.bad { border-color: var(--err); }
   .last td { padding-top: 8px; }
+  .timer-row td { padding-top: 6px; }
+  .timer {
+    display: inline-block; width: 11px; height: 11px; margin: 0 6px -1px 0; background: var(--muted);
+    --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M10 2h4M12 14l3-3'/%3E%3Ccircle cx='12' cy='14' r='8'/%3E%3C/svg%3E");
+    -webkit-mask: var(--icon) center / contain no-repeat; mask: var(--icon) center / contain no-repeat;
+  }
   .hint { color: var(--muted); font-size: 12px; margin-top: 12px; }
   #msg { min-height: 19px; margin-top: 8px; }
   #msg.ok { color: var(--ok); }
@@ -72,7 +78,7 @@
     <span>You use your own badge code (badge.js), which doesn't read these rules.</span>
     <button type="button" id="builtin">Use the built-in badge</button>
   </div>
-  <p class="lead">Each badge gets one color from the session's context size and one from how long it has been idle, and shows the lower of the two. So a big session only turns red once it has also sat idle.</p>
+  <p class="lead">Each badge gets one color from the session's context size and one from how long it has been idle, and shows the lower of the two. So a big session only changes color once it has also sat idle.</p>
   <form id="form" novalidate autocomplete="off">
     <table>
       <thead><tr><th></th><th>Context size</th><th>Idle time</th></tr></thead>
@@ -97,9 +103,14 @@
           <td id="t3"></td>
           <td id="m3"></td>
         </tr>
+        <tr class="timer-row">
+          <td><i class="timer"></i>Timer</td>
+          <td class="dim">any size</td>
+          <td class="dim">prompt cache expired</td>
+        </tr>
       </tbody>
     </table>
-    <p class="hint">Claude's prompt cache lasts an hour, so idle times go up to 60 minutes.</p>
+    <p class="hint">The prompt cache lasts an hour (5 minutes with an API key), so idle times go up to 60 minutes. Once it expires, the badge becomes a gray timer.</p>
     <p id="msg" role="status"></p>
     <footer>
       <button type="button" id="defaults">Defaults</button>
@@ -113,7 +124,7 @@
 (() => {
   // Filled in by the helper: {rules, defaults: {tokens: [3], minutes: [3]}, key, custom: bool}. Opened as a
   // plain file (docs/rules.html), the page shows the defaults.
-  const preview = { tokens: [50000, 100000, 300000], minutes: [15, 30, 45] };
+  const preview = { tokens: [50000, 100000, 250000], minutes: [15, 45, 60] };
   const D = /*DATA*/null || { rules: preview, defaults: preview, key: '', custom: false };
   const $ = id => document.getElementById(id);
   const tokIn = [0, 1, 2].map(i => $('t' + i)), minIn = [0, 1, 2].map(i => $('m' + i));

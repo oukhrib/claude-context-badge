@@ -40,13 +40,21 @@
     box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--c) 55%, transparent);
   }
   .l0 { --c: #3b82f6; } .l1 { --c: #22c55e; } .l2 { --c: #f59e0b; } .l3 { --c: #ef4444; }
+  /* an expired prompt cache: a timer in the color of Claude's own icons */
+  .tm { flex: none; display: inline-block; width: 14px; height: 14px; background: rgba(255,255,255,.57);
+    --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M10 2h4M12 14l3-3'/%3E%3Ccircle cx='12' cy='14' r='8'/%3E%3C/svg%3E");
+    -webkit-mask: var(--icon) center / contain no-repeat; mask: var(--icon) center / contain no-repeat; }
+  .more { flex: none; color: #9a9aa2; font-size: 15px; letter-spacing: 1px; margin: 0 2px 0 -2px; }
+  .cursor { position: absolute; right: 30px; top: 19px; width: 14px; height: 21px; }
+  .row.sel { position: relative; }
   /* main pane */
   .main { flex: 1; display: flex; flex-direction: column; padding: 26px 40px; gap: 18px; }
   .top { display: flex; align-items: center; gap: 10px; color: #cfcfd4; font-weight: 600; font-size: 14px; }
   .msg { max-width: 560px; border-radius: 12px; padding: 14px 16px; background: rgba(255,255,255,.04); }
   .msg.me { align-self: flex-end; background: rgba(255,255,255,.08); }
   .ln { height: 9px; border-radius: 5px; background: rgba(255,255,255,.13); margin: 7px 0; }
-  .composer { margin-top: auto; height: 74px; border-radius: 14px; background: rgba(255,255,255,.05); box-shadow: inset 0 0 0 1px rgba(255,255,255,.08); }
+  .composer { margin-top: auto; height: 74px; border-radius: 14px; background: rgba(255,255,255,.05); box-shadow: inset 0 0 0 1px rgba(255,255,255,.08);
+    outline: 1.5px solid #f59e0b; outline-offset: -1.5px; } /* idle 30 min or more: a border in the badge's color */
   /* callout */
   .callout { position: absolute; left: 402px; top: 168px; width: 300px; padding: 14px 16px; border-radius: 12px;
     background: #2a2b31; box-shadow: 0 14px 40px rgba(0,0,0,.5), 0 0 0 1px rgba(255,255,255,.1); }
@@ -62,16 +70,17 @@
     <div class="search">⌕&nbsp; Search</div>
     <div class="new"><b>+</b> New session</div>
     <h6>Today</h6>
-    <div class="row sel"><span class="t">Refactor auth middleware</span><span class="b l2">290k · 38m</span></div>
-    <div class="row"><span class="t">Fix flaky checkout test</span><span class="spin"></span><span class="b l0">38k · 1m</span></div>
-    <div class="row"><span class="t">Migrate REST API to v2</span><span class="b l1">186k · 22m</span></div>
-    <div class="row"><span class="t">Design system tokens</span><span class="b l3">412k · 52m</span></div>
-    <div class="row"><span class="t">Write onboarding docs</span><span class="b l1">96k · 34m</span></div>
+    <div class="row sel"><span class="t">Refactor auth middleware</span><span class="b l2">290k · 48m</span><span class="more">⋯</span>
+      <svg class="cursor" viewBox="0 0 14 21"><path d="M1 1v15.5l4-3.6 2.7 6.3 2.6-1.1-2.7-6.2h5.4z" fill="#fff" stroke="#111" stroke-width="1.1" stroke-linejoin="round"/></svg></div>
+    <div class="row"><span class="t">Fix flaky checkout test</span><span class="spin"></span><span class="b l0">38k</span></div>
+    <div class="row"><span class="t">Migrate REST API to v2</span><span class="b l1">186k</span></div>
+    <div class="row"><span class="t">Design system tokens</span><span class="b l2">412k</span></div>
+    <div class="row"><span class="t">Write onboarding docs</span><span class="b l1">96k</span></div>
     <h6 style="margin-top:10px">Yesterday</h6>
-    <div class="row"><span class="t">Investigate memory leak</span><span class="b l3">655k · 19h</span></div>
-    <div class="row"><span class="t">Landing page copy</span><span class="b l2">220k · 21h</span></div>
-    <div class="row"><span class="t">Release notes 1.4</span><span class="b l0">12k · 23h</span></div>
-    <div class="row"><span class="t">Database index tuning</span><span class="b l2">148k · 1d</span></div>
+    <div class="row"><span class="t">Investigate memory leak</span><i class="tm"></i></div>
+    <div class="row"><span class="t">Landing page copy</span><i class="tm"></i></div>
+    <div class="row"><span class="t">Release notes 1.4</span><i class="tm"></i></div>
+    <div class="row"><span class="t">Database index tuning</span><i class="tm"></i></div>
   </aside>
   <section class="main">
     <div class="top">Refactor auth middleware</div>
@@ -82,13 +91,13 @@
     <div class="composer"></div>
   </section>
   <div class="callout">
-    <h4>290k tokens · idle 38 min</h4>
-    <p>A big session whose prompt cache is getting old. Compact it or wrap it up before the cache expires.</p>
+    <h4>290k tokens · idle 48 min</h4>
+    <p>A big session whose prompt cache expires in about 10 minutes. Hover a badge to see how long its session has been idle.</p>
     <div class="legend">
       <span class="b l0">blue</span><span>small, or active right now</span>
-      <span class="b l1">green</span><span>&lt; 100k, or idle 15–30 min</span>
-      <span class="b l2">orange</span><span>&lt; 300k, or idle 30–45 min</span>
-      <span class="b l3">red</span><span>≥ 300k and idle ≥ 45 min</span>
+      <span class="b l1">green</span><span>&lt; 100k, or idle 15–45 min</span>
+      <span class="b l2">orange</span><span>≥ 100k and idle 45–60 min</span>
+      <i class="tm" style="margin-left:4px"></i><span>prompt cache expired: the next message re-reads it all</span>
     </div>
   </div>
 </div>

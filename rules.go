@@ -2,6 +2,7 @@ package main
 
 // Color rules: where each badge color starts, for context size and for idle time. A badge takes the lower
 // of its two colors (blue, green, orange, red), so a big session only turns red once it has also sat idle.
+// By default only after an hour, when its prompt cache has expired and the badge shows a timer instead.
 // The badge gets the rules along with its data (GET /badge), so a change shows without restarting Claude.
 // The Color Rules window (menu → Color Rules…) is a page this helper serves (GET /rules).
 
@@ -33,7 +34,7 @@ type colorRules struct {
 }
 
 var (
-	defaultRules = colorRules{Tokens: [3]int{50_000, 100_000, 300_000}, Minutes: [3]int{15, 30, 45}}
+	defaultRules = colorRules{Tokens: [3]int{50_000, 100_000, 250_000}, Minutes: [3]int{15, 45, 60}}
 	rulesFile    = filepath.Join(stateDir, "color-rules.json")
 
 	// rulesKey is part of the window's address. Other web pages can't know it, so they can't use the page.
@@ -105,8 +106,9 @@ func routes(mux *http.ServeMux) {
 
 // handleBadge: the sessions and the color rules, for the badge in Claude.
 func handleBadge(w http.ResponseWriter, r *http.Request) {
-	badgeAsked()
-	lastRulesHit.Store(time.Now().UnixNano())
+	if badgeAsked(r) {
+		lastRulesHit.Store(time.Now().UnixNano())
+	}
 	sendJSON(w, struct {
 		Sessions map[string]sessionInfo `json:"sessions"`
 		Rules    colorRules             `json:"rules"`

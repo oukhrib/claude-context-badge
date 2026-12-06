@@ -9,10 +9,10 @@
 //	ctx-badge edit        open your own copy of the badge's code (~/.claude-ctx-badge/badge.js)
 //
 // How: GET /badge returns {"sessions": {local_id: {"tokens": n, "last": ms}}, "rules": {…}} (no titles or
-// content; the rules are in rules.go), and the badge (badge.js) is appended to the start-up script claude.ai
-// loads (index-*.js) inside Claude's Chromium disk cache. Those assets are immutable, so Chromium serves
-// them from the cache. When Claude ships a new web
-// build, `serve` patches the new file within seconds; it loads the next time Claude starts.
+// content; the rules are in rules.go), and the badge (badge.js) is appended to scripts claude.ai runs as it
+// starts (startup.go picks them: by how they import each other, not by name) inside Claude's Chromium disk
+// cache. Those assets are immutable, so Chromium serves them from the cache. When Claude's web app starts
+// using new ones, `serve` patches them within a minute; they load the next time Claude starts.
 // (A reload isn't enough: Chromium keeps the script the open page already ran in memory.)
 // On Windows the cache uses Chromium's blockfile format (blockfile.go), which can only change while
 // Claude is closed, so there the patch goes in the moment Claude quits.
@@ -42,6 +42,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -84,31 +85,42 @@ func logf(format string, a ...any) {
 
 // ── 1. Session data ──────────────────────────────────────────────────────────────────────────────────────
 
-type tokEntry struct {
-	mtime  time.Time
-	size   int64
-	tokens *int
+// sessionUsage is what a session's transcript says of its context and its prompt cache, at its last reply.
+type sessionUsage struct {
+	tokens *int  // the context's size
+	ttl    int   // how long the prompt cache lasts, in minutes (5 or 60; 0: unknown)
+	at     int64 // when the reply came (unix ms; 0: unknown): the prompt cache was used just before
+}
+
+type usageEntry struct {
+	mtime time.Time
+	size  int64
+	u     sessionUsage
 }
 
 var (
-	tokMu    sync.Mutex
-	tokCache = map[string]tokEntry{}
+	usageMu    sync.Mutex
+	usageCache = map[string]usageEntry{}
 )
 
-func lastContextTokens(path string) *int {
+// lastUsage reads a transcript's last reply (in the main conversation, not a subagent's). Claude Code asks
+// for a prompt cache of 5 minutes or an hour: a subscription gets an hour, an API key 5 minutes, unless set
+// otherwise. Each reply says which it wrote; one that wrote none (all of it was cached) doesn't say, so the
+// latest reply that did tells.
+func lastUsage(path string) (u sessionUsage) {
 	st, err := os.Stat(path)
 	if err != nil {
-		return nil
+		return u
 	}
-	tokMu.Lock()
-	hit, ok := tokCache[path]
-	tokMu.Unlock()
+	usageMu.Lock()
+	hit, ok := usageCache[path]
+	usageMu.Unlock()
 	if ok && hit.mtime.Equal(st.ModTime()) && hit.size == st.Size() {
-		return hit.tokens
+		return hit.u
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return nil
+		return u
 	}
 	defer f.Close()
 	off := st.Size() - 2_000_000 // read the tail only
@@ -118,37 +130,56 @@ func lastContextTokens(path string) *int {
 	f.Seek(off, io.SeekStart)
 	data, _ := io.ReadAll(f)
 	lines := bytes.Split(data, []byte("\n"))
-	var tokens *int
-	for i := len(lines) - 1; i >= 0; i-- {
+	for i := len(lines) - 1; i >= 0 && u.ttl == 0; i-- {
 		var row struct {
 			Type        string `json:"type"`
 			IsSidechain bool   `json:"isSidechain"`
+			Timestamp   string `json:"timestamp"`
 			Message     struct {
 				Usage *struct {
 					In    int `json:"input_tokens"`
 					Read  int `json:"cache_read_input_tokens"`
 					Write int `json:"cache_creation_input_tokens"`
 					Out   int `json:"output_tokens"`
+					Kinds *struct {
+						Hour int `json:"ephemeral_1h_input_tokens"`
+						Min5 int `json:"ephemeral_5m_input_tokens"`
+					} `json:"cache_creation"`
 				} `json:"usage"`
 			} `json:"message"`
 		}
 		if json.Unmarshal(lines[i], &row) != nil || row.IsSidechain || row.Type != "assistant" || row.Message.Usage == nil {
 			continue
 		}
-		u := row.Message.Usage
-		t := u.In + u.Read + u.Write + u.Out
-		tokens = &t
-		break
+		r := row.Message.Usage
+		if u.tokens == nil {
+			t := r.In + r.Read + r.Write + r.Out
+			u.tokens = &t
+			if at, err := time.Parse(time.RFC3339Nano, row.Timestamp); err == nil {
+				u.at = at.UnixMilli()
+			}
+		}
+		if k := r.Kinds; k == nil { // an older Claude Code: it doesn't say
+			break
+		} else if k.Hour+k.Min5 > 0 {
+			u.ttl = 60
+			if k.Min5 > k.Hour {
+				u.ttl = 5
+			}
+		}
 	}
-	tokMu.Lock()
-	tokCache[path] = tokEntry{st.ModTime(), st.Size(), tokens}
-	tokMu.Unlock()
-	return tokens
+	usageMu.Lock()
+	usageCache[path] = usageEntry{st.ModTime(), st.Size(), u}
+	usageMu.Unlock()
+	return u
 }
 
+// sessionInfo is what the badge gets for a session.
 type sessionInfo struct {
-	Tokens *int `json:"tokens"`
-	Last   any  `json:"last"`
+	Tokens *int  `json:"tokens"`          // the context's size
+	Last   any   `json:"last"`            // its last activity, as Claude keeps it
+	Reply  int64 `json:"reply,omitempty"` // when its last reply came (unix ms)
+	TTL    int   `json:"ttl,omitempty"`   // how long its prompt cache lasts, in minutes: 5 or 60
 }
 
 func collect() map[string]sessionInfo {
@@ -177,13 +208,13 @@ func collect() map[string]sessionInfo {
 		if cli == "" {
 			cli = d.Cli
 		}
-		var tokens *int
+		var u sessionUsage
 		if cli != "" {
 			if hits, _ := filepath.Glob(filepath.Join(projectsDir, "*", cli+".jsonl")); len(hits) > 0 {
-				tokens = lastContextTokens(hits[0])
+				u = lastUsage(hits[0])
 			}
 		}
-		out[d.SessionID] = sessionInfo{tokens, d.LastActivity}
+		out[d.SessionID] = sessionInfo{u.tokens, d.LastActivity, u.at, u.ttl}
 	}
 	return out
 }
@@ -192,14 +223,20 @@ func collect() map[string]sessionInfo {
 var lastBadgeHit atomic.Int64
 
 func handleSessions(w http.ResponseWriter, r *http.Request) {
-	badgeAsked()
+	badgeAsked(r)
 	sendJSON(w, collect())
 }
 
-func badgeAsked() {
+// badgeAsked notes a request from a badge running in Claude. The badge asks from Claude's page, so its
+// requests carry an Origin; `ctx-badge status` and other local checks don't, and don't count.
+func badgeAsked(r *http.Request) bool {
+	if r.Header.Get("Origin") == "" {
+		return false
+	}
 	if prev := lastBadgeHit.Swap(time.Now().UnixNano()); time.Since(time.Unix(0, prev)) > 150*time.Second {
 		logf("Claude is showing the badge")
 	}
+	return true
 }
 
 // sendJSON answers the badge, which asks from Claude's page (https://claude.ai).
@@ -220,7 +257,6 @@ const (
 )
 
 var (
-	scriptRE  = regexp.MustCompile(`^https://assets-proxy\.anthropic\.com/claude-ai/v2/assets/v1/index-[A-Za-z0-9_-]+\.js$`)
 	preloadRE = regexp.MustCompile(`rel="modulepreload" href="https://assets-proxy\.anthropic\.com/claude-ai/v2/assets/v1/(index-[\w-]+\.js)"`)
 	encRE     = regexp.MustCompile(`(?i)\x00content-encoding:[ \t]*([a-z0-9-]+)`) // "name:value" (HTTP/2, 3) or "name: value"
 	clenRE    = regexp.MustCompile(`(?i)(\x00content-length:[ \t]*)\d+`)
@@ -237,18 +273,34 @@ func currentBadge() ([]byte, string) {
 }
 
 // stockBadge: an unchanged copy of a built-in badge. "Customize Badge…" in 1.0 wrote one as soon as it was
-// clicked; using it would keep an old badge (one that ignores Color Rules) for no reason.
+// clicked, and `ctx-badge edit` does as soon as it runs; using it would keep an old badge for no reason.
 func stockBadge(b []byte) bool {
 	sum := sha256.Sum256(b)
 	return bytes.Equal(b, defaultBadge) || map[string]bool{
 		"e4c3ee095cac770c6e7187f27d449d64b0ff14f002d7b2cd7ab323ed26466679": true, // 1.0.0, 1.0.1
 		"f64b649e0633fa2f9565c8e91642295bfbc4e63c66c9d029a357588d8e2fd31c": true, // 1.0.2
 		"67dbd5f33ddb87cf0a136430cf64a4e3b251768f91f956dcd63e3e4f0f6a3d10": true, // 1.0.3, Windows test build
+		"5ceabb82d456fa35afc1a8388b56d4fba09f9bb42c993b0e0551fc9586f4c5e5": true, // 1.1.0
 	}[hex.EncodeToString(sum[:])]
 }
 
+// injection is the code appended to a start-up script: the badge, run in Claude's top window by the first
+// of the scripts carrying it (startup.go). A script may run before the page has a body (a preload helper
+// runs before the app does); the badge then waits for it. In a worker (some carriers are workers' scripts)
+// it does nothing.
+func injection(badge []byte) []byte {
+	var src bytes.Buffer
+	src.WriteString("try{if(typeof window!=='undefined'&&window.top===window&&!window.__ctxBadgeStarted){" +
+		"window.__ctxBadgeStarted=1;const run=()=>{try{")
+	src.Write(badge)
+	src.WriteString("\n}catch(e){console.warn('[ctx-badge]',e)}};" +
+		"document.body?run():document.addEventListener('DOMContentLoaded',run,{once:true})}}" +
+		"catch(e){console.warn('[ctx-badge]',e)}\n")
+	return src.Bytes()
+}
+
 func badgeTag(badge []byte) []byte {
-	sum := sha256.Sum256(badge)
+	sum := sha256.Sum256(injection(badge))
 	return []byte(string(mark) + ":" + hex.EncodeToString(sum[:])[:12] + "*/")
 }
 
@@ -264,9 +316,8 @@ func withBadge(js, badge []byte) (out []byte, changed, fresh bool) {
 	src.Write(js)
 	src.WriteString("\n")
 	src.Write(tag)
-	src.WriteString("\ntry{if(window.top===window){")
-	src.Write(badge)
-	src.WriteString("\n}}catch(e){console.warn('[ctx-badge]',e)}\n")
+	src.WriteString("\n")
+	src.Write(injection(badge))
 	return src.Bytes(), true, !had
 }
 
@@ -367,7 +418,9 @@ func decode(body []byte, enc string) ([]byte, error) {
 			return nil, err
 		}
 		return io.ReadAll(r)
-	case "", "identity":
+	case "", "identity", "dcz", "dcb":
+		// Compression-dictionary responses (dcz, dcb) are decoded before they reach the cache, which keeps
+		// the header but the plain body, and Chromium doesn't decode them again when it reads them back.
 		return body, nil
 	}
 	return nil, fmt.Errorf("%s-encoded entry not supported", enc)
@@ -410,10 +463,11 @@ func fixHeaders(s0 []byte, newLen int) ([]byte, error) {
 }
 
 var (
+	// Builds of claude.ai before December 2026 left their page in the cache, and it named their entry script
+	// (index-*.js, in this folder) in a <link rel=modulepreload>.
 	assetBase = "https://assets-proxy.anthropic.com/claude-ai/v2/assets/v1/"
-	// The claude.ai page the desktop app loads; it names the start-up script in a <link rel=modulepreload>.
-	pageURLs = []string{"https://claude.ai/epitaxy?coldLaunch=1", "https://claude.ai/epitaxy", "https://claude.ai/"}
-	pageSite = "https://claude.ai"
+	pageURLs  = []string{"https://claude.ai/epitaxy?coldLaunch=1", "https://claude.ai/epitaxy", "https://claude.ai/"}
+	pageSite  = "https://claude.ai"
 )
 
 // cacheKeys are the keys Chromium may store url under: "1/0/" + url (Claude's Electron doesn't split the
@@ -424,29 +478,44 @@ func cacheKeys(url string) []string {
 
 // Chromium names each simple-cache file after its key: the first 8 bytes of SHA-1(key), little-endian, in
 // hex. So the few entries we need are opened directly instead of scanning the cache (often 100k+ files).
-func entryPath(cacheDir, key string) string {
+func entryPath(cacheDir, key string) string { return entryFile(cacheDir, keyHash(key)) }
+
+func keyHash(key string) uint64 {
 	sum := sha1.Sum([]byte(key))
-	return filepath.Join(cacheDir, fmt.Sprintf("%016x_0", binary.LittleEndian.Uint64(sum[:8])))
+	return binary.LittleEndian.Uint64(sum[:8])
 }
 
-// lookup finds url's cache entry, if any (the stored key is compared, so a hash collision can't match).
+func entryFile(cacheDir string, hash uint64) string {
+	return filepath.Join(cacheDir, fmt.Sprintf("%016x_0", hash))
+}
+
+// lookup finds url's cache entry, if any, under either key it may have.
 func lookup(cacheDir, url string) (cacheEntry, bool) {
-	if isBlockfile(cacheDir) {
-		return bfLookup(cacheDir, url)
-	}
 	for _, key := range cacheKeys(url) {
-		p := entryPath(cacheDir, key)
-		f, err := os.Open(p)
-		if err != nil {
-			continue
+		if ce, ok := lookupKey(cacheDir, key); ok {
+			return ce, true
 		}
-		head := make([]byte, 24+len(key))
-		n, _ := io.ReadFull(f, head)
-		f.Close()
-		if n == len(head) && binary.LittleEndian.Uint64(head) == magicH &&
-			int(binary.LittleEndian.Uint32(head[12:])) == len(key) && string(head[24:]) == key {
-			return cacheEntry{dir: cacheDir, key: key, path: p}, true
-		}
+	}
+	return cacheEntry{}, false
+}
+
+// lookupKey finds the cache entry stored under key, if any (the stored key is compared, so a hash collision
+// can't match).
+func lookupKey(cacheDir, key string) (cacheEntry, bool) {
+	if isBlockfile(cacheDir) {
+		return bfLookupKey(cacheDir, key)
+	}
+	p := entryPath(cacheDir, key)
+	f, err := os.Open(p)
+	if err != nil {
+		return cacheEntry{}, false
+	}
+	head := make([]byte, 24+len(key))
+	n, _ := io.ReadFull(f, head)
+	f.Close()
+	if n == len(head) && binary.LittleEndian.Uint64(head) == magicH &&
+		int(binary.LittleEndian.Uint32(head[12:])) == len(key) && string(head[24:]) == key {
+		return cacheEntry{dir: cacheDir, key: key, path: p}, true
 	}
 	return cacheEntry{}, false
 }
@@ -471,138 +540,21 @@ func pageNames(cacheDir string) map[string]bool {
 	return names
 }
 
-func startupNames(cacheDir string) map[string]bool {
-	names := pageNames(cacheDir)
-	if len(names) == 0 { // page not cached (that Claude hasn't run lately): use the entry script found by a past scan
-		if n := knownEntryScript(cacheDir); n != "" {
-			names[n] = true
-		}
-	}
-	return names
-}
-
+// startupEntries: the cached scripts claude.ai runs as it starts, which get the badge (startup.go).
 func startupEntries(cacheDir string) []cacheEntry {
 	var out []cacheEntry
-	for name := range startupNames(cacheDir) {
-		if ce, ok := lookup(cacheDir, assetBase+name); ok {
+	add := func(ce cacheEntry, ok bool) {
+		if ok && !slices.ContainsFunc(out, func(o cacheEntry) bool { return o.key == ce.key }) {
 			out = append(out, ce)
 		}
 	}
-	return out
-}
-
-// ── Fallback for a cache without the page: find the entry script by scanning (slow), once, and remember it.
-
-var (
-	scriptsFile = filepath.Join(stateDir, "entry-scripts.json") // {cache folder: index-*.js}
-	fbMu        sync.Mutex
-	lastScan    = map[string]time.Time{}
-)
-
-func knownEntryScripts() map[string]string {
-	m := map[string]string{}
-	if b, err := os.ReadFile(scriptsFile); err == nil {
-		json.Unmarshal(b, &m)
+	for name := range pageNames(cacheDir) {
+		add(lookup(cacheDir, assetBase+name))
 	}
-	return m
-}
-
-func knownEntryScript(cacheDir string) string {
-	fbMu.Lock()
-	defer fbMu.Unlock()
-	if n := knownEntryScripts()[cacheDir]; n != "" {
-		if _, ok := lookup(cacheDir, assetBase+n); ok {
-			return n
-		}
+	for _, key := range startScripts(cacheDir) {
+		add(lookupKey(cacheDir, key))
 	}
-	return ""
-}
-
-// findEntryScripts scans the caches that have neither the page nor a remembered entry script.
-// Each cache is scanned at most every 30 minutes; the app runs this in the background only.
-func findEntryScripts() (found bool) {
-	for _, p := range profiles() {
-		c := p.cache()
-		if len(startupNames(c)) > 0 {
-			continue
-		}
-		fbMu.Lock()
-		recent := time.Since(lastScan[c]) < 30*time.Minute
-		if !recent {
-			lastScan[c] = time.Now()
-		}
-		fbMu.Unlock()
-		if recent {
-			continue
-		}
-		start := time.Now()
-		n := newestEntryScript(c)
-		logf("scanned %s cache for its start-up script in %s: %q", p.Name, time.Since(start).Round(time.Millisecond), n)
-		if n == "" {
-			continue
-		}
-		fbMu.Lock()
-		m := knownEntryScripts()
-		m[c] = n
-		if b, err := json.Marshal(m); err == nil {
-			writeAtomic(scriptsFile, b, 0o644)
-		}
-		fbMu.Unlock()
-		found = true
-	}
-	return found
-}
-
-// newestEntryScript returns the most recently cached index-*.js that is claude.ai's entry script
-// (it starts with globalThis.__earlyRun; the other index-*.js chunks don't). Slow: reads every entry's key.
-func newestEntryScript(cacheDir string) string {
-	scripts := simpleScripts
-	if isBlockfile(cacheDir) {
-		scripts = bfScripts
-	}
-	for i, ce := range scripts(cacheDir) {
-		if i >= 60 {
-			break
-		}
-		e, err := ce.read()
-		if err != nil {
-			continue
-		}
-		if js, err := decode(e.body, e.enc); err == nil && bytes.HasPrefix(js, []byte("globalThis.__earlyRun")) {
-			return ce.name()
-		}
-	}
-	return ""
-}
-
-// simpleScripts lists a simple cache's index-*.js entries, newest first.
-func simpleScripts(cacheDir string) []cacheEntry {
-	var out []cacheEntry
-	mtime := map[string]time.Time{}
-	paths, _ := filepath.Glob(filepath.Join(cacheDir, "*_0"))
-	head := make([]byte, 24+300)
-	for _, p := range paths {
-		f, err := os.Open(p)
-		if err != nil {
-			continue
-		}
-		n, _ := io.ReadFull(f, head)
-		f.Close()
-		if n < 24 || binary.LittleEndian.Uint64(head) != magicH {
-			continue
-		}
-		klen := int(binary.LittleEndian.Uint32(head[12:]))
-		if 24+klen > n {
-			continue
-		}
-		if key := string(head[24 : 24+klen]); scriptRE.MatchString(keyURL(key)) {
-			out = append(out, cacheEntry{dir: cacheDir, key: key, path: p})
-			if st, err := os.Stat(p); err == nil {
-				mtime[p] = st.ModTime()
-			}
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return mtime[out[i].path].After(mtime[out[j].path]) })
+	sort.Slice(out, func(i, j int) bool { return out[i].name() < out[j].name() })
 	return out
 }
 
@@ -648,11 +600,12 @@ func patchSimple(path string, badge []byte, backupDir string) (bool, error) {
 	out.Write(newS0)
 	out.Write(sha)
 	out.Write(eof(binary.LittleEndian.Uint32(b[L.eof0+8:]), newS0, len(newS0)))
-	return true, writeAtomic(path, out.Bytes(), 0o600)
+	return true, replaceEntry(path, out.Bytes())
 }
 
-// patchAll patches every Claude app's start-up script lacking the current badge (simple-cache files written
-// < minAge ago wait for a later round). waiting: a blockfile cache needs it but its Claude is open.
+// patchAll patches every Claude app's start-up scripts lacking the current badge (simple-cache files written
+// < minAge ago wait for a later round), and keeps it current in scripts patched before that Claude still
+// uses; older ones get their original back. waiting: a blockfile cache needs the badge but its Claude is open.
 func patchAll(minAge time.Duration) (done []string, waiting bool) {
 	badge, _ := currentBadge()
 	for _, p := range profiles() {
@@ -662,7 +615,11 @@ func patchAll(minAge time.Duration) (done []string, waiting bool) {
 			done, waiting = append(done, d...), waiting || w
 			continue
 		}
-		for _, ce := range entries {
+		keep, old := patchedBefore(p, entries)
+		for _, b := range old {
+			putBack(p.cache(), b)
+		}
+		for _, ce := range append(entries, keep...) {
 			if st, err := os.Stat(ce.path); err != nil || time.Since(st.ModTime()) < minAge {
 				continue
 			}
@@ -688,7 +645,7 @@ func restoreAll() (n int, waiting bool) {
 		}
 		backups, _ := filepath.Glob(filepath.Join(p.backup(), "*_0"))
 		for _, f := range backups {
-			if dst := filepath.Join(p.cache(), filepath.Base(f)); fileExists(dst) && copyFile(f, dst, 0o600) == nil {
+			if dst := filepath.Join(p.cache(), filepath.Base(f)); fileExists(dst) && restoreEntry(f, dst) == nil {
 				n++
 			}
 			os.Remove(f)
@@ -711,11 +668,12 @@ func claudeState() (st claudeInfo) {
 	for _, p := range profiles() {
 		open := p.Running || profileLocked(p.Dir)
 		st.running = st.running || open
-		if len(startupNames(p.cache())) == 0 {
+		entries := startupEntries(p.cache())
+		if len(entries) == 0 {
 			continue
 		}
 		st.ready++
-		for _, ce := range startupEntries(p.cache()) {
+		for _, ce := range entries {
 			if e, err := ce.read(); err == nil {
 				if js, err := decode(e.body, e.enc); err == nil && !bytes.Contains(js, tag) {
 					st.pending = true
@@ -765,7 +723,7 @@ func watch() {
 			waitForQuit(10 * time.Second)
 			continue
 		}
-		if !findEntryScripts() {
+		if !findScripts() {
 			time.Sleep(10 * time.Second)
 		}
 	}
@@ -779,6 +737,33 @@ func copyFile(src, dst string, mode os.FileMode) error {
 		return err
 	}
 	return writeAtomic(dst, b, mode)
+}
+
+// replaceEntry writes a simple-cache entry in place of the one at path (through a new file in the cache
+// folder), then gives the folder back its time. Chromium keeps the folder's time in its index of the cache;
+// finding the folder changed since, it doesn't trust the index and rebuilds it from the files, taking each
+// entry's last use from when its file was last read, by anything: Claude would forget which scripts it
+// really ran last. Replacing an entry doesn't change what the index holds.
+func replaceEntry(path string, b []byte) error {
+	dir := filepath.Dir(path)
+	st, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if err := writeAtomic(path, b, 0o600); err != nil {
+		return err
+	}
+	os.Chtimes(dir, time.Time{}, st.ModTime()) // a zero time leaves the folder's access time as is
+	return nil
+}
+
+// restoreEntry puts a simple-cache entry's backup back in its place (replaceEntry).
+func restoreEntry(backup, dst string) error {
+	b, err := os.ReadFile(backup)
+	if err != nil {
+		return err
+	}
+	return replaceEntry(dst, b)
 }
 
 func writeAtomic(path string, b []byte, mode os.FileMode) error {
@@ -898,7 +883,7 @@ func main() {
 		uninstall()
 	case "patch":
 		os.Remove(offFlag)
-		findEntryScripts()
+		findScripts()
 		if claudeState().ready == 0 {
 			err = errors.New("couldn't find Claude's start-up script in the cache; open Claude once and retry")
 			break

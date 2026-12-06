@@ -1,15 +1,27 @@
 // claude-ctx-badge — the badge Claude runs at start-up. Built into the binary;
 // to change its code, run `ctx-badge edit` (copies this to ~/.claude-ctx-badge/badge.js), save, then quit and reopen Claude.
 //
-// Color = the lower of two levels, so a big session only turns red once it has sat idle. Where each level
-// starts comes with the data, from Color Rules in the app's menu. By default:
-//   size: blue < 50k, green < 100k, orange < 300k, red ≥ 300k
-//   idle: blue < 15m, green < 30m, orange < 45m, red ≥ 45m (the 1h cache is about to lapse)
-// Once the open session has been idle 30 min, a card also peeks out from behind its prompt box.
+// Each session's row shows its context's size, in a color: the lower of two levels, one for the size and one
+// for how long it has been idle, so a big session only changes color once it has sat idle. Hovering the row
+// adds the idle time. Where each level starts comes with the data, from Color Rules in the app's menu.
+// By default:
+//   size: blue < 50k, green < 100k, orange < 250k, red ≥ 250k
+//   idle: blue < 15m, green < 45m, orange < 60m (the 1h cache expires within 15 minutes), red ≥ 60m
+// Once its prompt cache has expired (an hour after its last reply; 5 minutes with an API key), a session
+// shows a timer instead, in the color of Claude's own icons: its next message has Claude read the whole
+// context again, at the full price. (So by default a badge never gets to red.) The open session's prompt
+// box gets a border in the badge's color once it has been idle 30 minutes (half the cache's time, with 5
+// minutes), and a gray one once its cache expired. The data comes from Context Badge every 30 s; when Claude
+// opens first (at login, say), every 2 s until Context Badge is up.
 (() => {
   const URL = 'http://127.0.0.1:47821/badge';
   const ID = 'ctx-badge';
   window.__ctxBadge?.stop?.();
+
+  // A stopwatch: the mask the timer's color shows through.
+  const TIMER = `url("data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" ' +
+    'viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round">' +
+    '<path d="M10 2h4M12 14l3-3"/><circle cx="12" cy="14" r="8"/></svg>')}") center / contain no-repeat`;
 
   const style = document.getElementById(`${ID}-css`) ?? document.head.appendChild(
     Object.assign(document.createElement('style'), { id: `${ID}-css` }));
@@ -31,33 +43,37 @@
         color-mix(in srgb, var(--ctx-c) 20%, transparent);
       box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--ctx-c) 55%, transparent);
     }
+    /* Its prompt cache expired: a timer in place of the tag. */
+    .ctx-badge-row[data-ctx][data-ctx-expired]::after {
+      content: ''; width: 14px; height: 14px; padding: 0; border-radius: 0; box-shadow: none;
+      background: var(--cds-text-secondary, currentColor);
+      -webkit-mask: ${TIMER}; mask: ${TIMER};
+    }
+    /* Hovered (or focused from the keyboard): the idle time too; for an expired one, in place of the timer. */
+    [data-row]:is(:hover, :has(:focus-visible)) > .ctx-badge-row[data-ctx]::after { content: attr(data-ctx-full); }
+    [data-row]:is(:hover, :has(:focus-visible)) > .ctx-badge-row[data-ctx][data-ctx-expired]::after {
+      width: auto; height: 18px; padding: 0 7px; border-radius: 999px; -webkit-mask: none; mask: none;
+      color: var(--cds-text-secondary, currentColor);
+      background: color-mix(in srgb, var(--cds-text-secondary, #888) 14%, transparent);
+    }
     /* Make room only when the end slot is in use: a status icon, hover (⋯), or the selected row's ⋯. */
     [data-row]:is(:hover, :has(:focus-visible), [data-menu-at-rest], [data-menu-open="true"],
         :has([data-row-decoration] > *)) > .ctx-badge-row[data-ctx]::after {
       margin-inline-end: calc(var(--df-row-ctl-inset, calc((var(--df-row-h, 32px) - var(--df-row-ctl, 24px)) / 2))
         + var(--df-row-ctl, 24px) + 4px - var(--df-row-px, 8px));
     }
-    :is(.ctx-badge-row, .ctx-badge-card)[data-ctx-level="0"] { --ctx-c: #3b82f6; }
-    :is(.ctx-badge-row, .ctx-badge-card)[data-ctx-level="1"] { --ctx-c: #22c55e; }
-    :is(.ctx-badge-row, .ctx-badge-card)[data-ctx-level="2"] { --ctx-c: #f59e0b; }
-    :is(.ctx-badge-row, .ctx-badge-card)[data-ctx-level="3"] { --ctx-c: #ef4444; }
+    :is(.ctx-badge-row, [data-ctx-ring])[data-ctx-level="0"] { --ctx-c: #3b82f6; }
+    :is(.ctx-badge-row, [data-ctx-ring])[data-ctx-level="1"] { --ctx-c: #22c55e; }
+    :is(.ctx-badge-row, [data-ctx-ring])[data-ctx-level="2"] { --ctx-c: #f59e0b; }
+    :is(.ctx-badge-row, [data-ctx-ring])[data-ctx-level="3"] { --ctx-c: #ef4444; }
 
-    /* The card behind the prompt box: a separate layer, flush with the box's top edge. */
-    .ctx-badge-card {
-      position: fixed; z-index: 1; pointer-events: none; box-sizing: border-box;
-      display: flex; align-items: center; justify-content: center;
-      height: 24px; padding: 0 12px; border-radius: 12px 12px 0 0;
-      font: 500 11px/1 ui-sans-serif, -apple-system, system-ui, sans-serif;
-      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-      color: color-mix(in srgb, var(--ctx-c) 35%, var(--cds-text-primary, #f2f2f2));
-      background: color-mix(in srgb, var(--ctx-c) 16%, var(--cds-bg-primary, #262624));
-      box-shadow: inset 0 0.5px 0 0.5px color-mix(in srgb, var(--ctx-c) 45%, transparent);
-    }
-    .ctx-badge-card[hidden] { display: none; }
+    /* The open session's prompt box: a border inside its own, which moves nothing. */
+    [data-ctx-ring] { outline: 1.5px solid var(--ctx-c) !important; outline-offset: -1.5px !important; }
+    [data-ctx-ring="cold"] { --ctx-c: color-mix(in srgb, var(--cds-text-secondary, #888) 55%, transparent); }
   `;
 
   // Where green, orange and red start: tokens, and minutes idle.
-  let rules = { tokens: [50e3, 100e3, 300e3], minutes: [15, 30, 45] };
+  let rules = { tokens: [50e3, 100e3, 250e3], minutes: [15, 45, 60] };
   const steps = s => Array.isArray(s) && s.length === 3 && s.every((v, i) => v > 0 && (i === 0 || v > s[i - 1]));
   const level = (v, starts) => starts.filter(s => v >= s).length;
   const sizeLevel = t => level(t, rules.tokens);
@@ -70,13 +86,22 @@
     return h < 48 ? `${h}h` : `${Math.floor(h / 24)}d`;
   };
 
-  // ── The card behind the prompt box of the open session.
-  const CARD_AFTER = 30 * 6e4, CACHE = 60 * 6e4;
-  const cards = new Map(); // prompt box → card element
-  const boxSize = new ResizeObserver(() => paintCards(Date.now())); // e.g. a multi-line prompt, a resized sidebar
+  // A session is idle since its last activity or its last reply, whichever came later (Claude keeps its last
+  // activity from when a turn starts). Its prompt cache lasts ttl minutes from the request before its last
+  // reply: expired a little early, then, as the request came before the reply.
+  const idleOf = (d, now) => { const at = Math.max(+d.last || 0, +d.reply || 0); return at ? now - at : 0; };
+  const ttlOf = d => (d.ttl > 0 ? d.ttl : 60) * 6e4;
+  const expired = (d, now) => {
+    const at = +d.reply || +d.last || 0, ttl = ttlOf(d);
+    return at > 0 && now - at >= ttl - Math.min(6e4, ttl / 10);
+  };
+
+  // ── The border on the open session's prompt box.
+  const RING_AFTER = 30 * 6e4;
+  let ringed = new Set(); // the boxes with a border
   const sessionOf = box => {
     const id = box.closest('[data-session-id]')?.getAttribute('data-session-id')
-      ?? decodeURIComponent(location.pathname.match(/^\/epitaxy\/([^/]+)/)?.[1] ?? '');
+      ?? decodeURIComponent(location.pathname.match(/^\/(?:epitaxy|code)\/([^/]+)/)?.[1] ?? '');
     return data[id] ? id : data['local_' + id] ? 'local_' + id : null;
   };
   // The visible rounded box: the prompt input itself or the nearest rounded ancestor.
@@ -86,68 +111,71 @@
     }
     return input;
   };
-  const cardText = (d, idle) => {
-    const left = CACHE - idle;
-    return left > 0
-      ? `${size(d.tokens)} context · idle ${ago(idle)} · prompt cache expires in ~${ago(left)}`
-      : `${size(d.tokens)} context · idle ${ago(idle)} · cache expired: the next message re-reads it all`;
-  };
-  const paintCards = now => {
-    const seen = new Set();
+  const unring = box => { delete box.dataset.ctxRing; delete box.dataset.ctxLevel; };
+  const paintRings = now => {
+    const next = new Set();
     for (const input of document.querySelectorAll('.epitaxy-prompt-input')) {
-      const box = frameOf(input);
-      seen.add(box);
-      let card = cards.get(box);
       const id = sessionOf(input), d = id && data[id];
-      const idle = d?.last ? now - d.last : 0;
-      const r = box.getBoundingClientRect();
-      const show = d && d.tokens != null && idle >= CARD_AFTER && r.width > 120 && r.height > 0;
-      if (!show) { if (card) card.hidden = true; continue; }
-      if (!card) {
-        card = document.body.appendChild(Object.assign(document.createElement('div'), { className: `${ID}-card` }));
-        cards.set(box, card);
-        boxSize.observe(box);
-      }
-      const inset = Math.max(16, parseFloat(getComputedStyle(box).borderTopLeftRadius) || 0);
-      const text = cardText(d, idle), lvl = String(Math.min(sizeLevel(d.tokens), idleLevel(idle)));
-      if (card.textContent !== text) card.textContent = text;
-      if (card.dataset.ctxLevel !== lvl) card.dataset.ctxLevel = lvl;
-      Object.assign(card.style, { left: `${r.left + inset}px`, width: `${r.width - 2 * inset}px`, top: `${r.top - 24}px` });
-      card.hidden = false;
+      if (!d || d.tokens == null) continue;
+      const idle = idleOf(d, now), cold = expired(d, now);
+      if (!cold && idle < Math.min(RING_AFTER, ttlOf(d) / 2)) continue;
+      const box = frameOf(input), ring = cold ? 'cold' : 'warm';
+      next.add(box);
+      if (box.dataset.ctxRing !== ring) box.dataset.ctxRing = ring;
+      const lvl = String(Math.min(sizeLevel(d.tokens), idleLevel(idle)));
+      if (cold) delete box.dataset.ctxLevel;
+      else if (box.dataset.ctxLevel !== lvl) box.dataset.ctxLevel = lvl;
     }
-    for (const [box, card] of cards) if (!seen.has(box) || !box.isConnected) {
-      card.remove(); cards.delete(box); boxSize.unobserve(box);
-    }
+    for (const box of ringed) if (!next.has(box)) unring(box);
+    ringed = next;
   };
 
   let data = {};
   const paint = () => {
     const now = Date.now();
-    paintCards(now);
+    paintRings(now);
     for (const row of document.querySelectorAll('[data-row-key^="code:local_"]')) {
       const el = row.querySelector('[data-row-main-button]');
       if (!el) continue;
       const d = data[row.dataset.rowKey.slice(5)];
-      if (!d || d.tokens == null) { if (el.dataset.ctx) delete el.dataset.ctx; continue; }
-      const idle = d.last ? now - d.last : 0;
-      const label = `${size(d.tokens)} · ${ago(idle)}`;
+      if (!d || d.tokens == null) {
+        if (el.dataset.ctx) { delete el.dataset.ctx; delete el.dataset.ctxFull; delete el.dataset.ctxExpired; }
+        continue;
+      }
+      const idle = idleOf(d, now);
+      const label = size(d.tokens), full = `${label} · ${ago(idle)}`;
       const lvl = String(Math.min(sizeLevel(d.tokens), idleLevel(idle)));
       if (!el.classList.contains('ctx-badge-row')) el.classList.add('ctx-badge-row');
       if (el.dataset.ctx !== label) el.dataset.ctx = label;
+      if (el.dataset.ctxFull !== full) el.dataset.ctxFull = full;
       if (el.dataset.ctxLevel !== lvl) el.dataset.ctxLevel = lvl;
+      if (expired(d, now)) { if (el.dataset.ctxExpired == null) el.dataset.ctxExpired = ''; }
+      else if (el.dataset.ctxExpired != null) delete el.dataset.ctxExpired;
     }
   };
-  let loadedAt = 0;
+  // Fresh data every 30 s. Claude can open before Context Badge does (both open at login): until Context
+  // Badge first answers, ask every 2 s for the first few minutes, so the badge shows as soon as it's up.
+  const born = Date.now();
+  let loadedAt = 0, timer = 0, answered = false, failing = false, stopped = false;
   const load = async () => {
     loadedAt = Date.now();
     try {
       let res = await fetch(URL, { cache: 'no-store' });
       if (res.status === 404) res = await fetch(URL.replace(/badge$/, 'sessions'), { cache: 'no-store' }); // an older helper
       const got = await res.json();
+      if (stopped) return;
       data = got.sessions ?? got;
       if (steps(got.rules?.tokens) && steps(got.rules?.minutes)) rules = got.rules;
+      answered = true;
+      failing = false;
       paint();
-    } catch (e) { console.warn('[ctx-badge] helper not reachable:', e.message); }
+    } catch (e) {
+      if (!failing) console.warn('[ctx-badge] helper not reachable:', e.message);
+      failing = true;
+    }
+    if (stopped) return;
+    clearTimeout(timer); // a load from onBack may overlap the timer's: keep one timer
+    timer = setTimeout(load, answered || Date.now() - born > 3 * 6e4 ? 30_000 : 2_000);
   };
   // Coming back to Claude (e.g. after saving Color Rules): refresh now rather than at the next tick.
   const onBack = () => { if (document.visibilityState === 'visible' && Date.now() - loadedAt > 2000) load(); };
@@ -157,15 +185,12 @@
   let queued = false; // batch DOM bursts; our own attribute writes don't retrigger (childList only)
   const obs = new MutationObserver(() => { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; paint(); }); } });
   obs.observe(document.body, { childList: true, subtree: true });
-  const onResize = () => paintCards(Date.now()); // the prompt box moves with the window, not just the DOM
-  addEventListener('resize', onResize);
-  const timer = setInterval(load, 30_000);
   load();
-  window.__ctxBadge = { stop() { clearInterval(timer); obs.disconnect(); style.remove();
-    removeEventListener('resize', onResize); removeEventListener('focus', onBack);
+  window.__ctxBadge = { stop() { stopped = true; clearTimeout(timer); obs.disconnect(); style.remove();
+    removeEventListener('focus', onBack);
     document.removeEventListener('visibilitychange', onBack);
-    cards.forEach(c => c.remove()); cards.clear(); boxSize.disconnect();
+    ringed.forEach(unring); ringed.clear();
     document.querySelectorAll('.ctx-badge-row').forEach(r => { r.classList.remove('ctx-badge-row');
-      delete r.dataset.ctx; delete r.dataset.ctxLevel; }); } };
+      delete r.dataset.ctx; delete r.dataset.ctxFull; delete r.dataset.ctxLevel; delete r.dataset.ctxExpired; }); } };
   console.log('[ctx-badge] running — window.__ctxBadge.stop() to remove');
 })();
