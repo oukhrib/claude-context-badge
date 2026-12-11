@@ -43,6 +43,13 @@
         color-mix(in srgb, var(--ctx-c) 20%, transparent);
       box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--ctx-c) 55%, transparent);
     }
+    /* Since December 2026, Claude's row button is a column and its title a line inside: the tag sits at the end
+       of the title's label, and Claude itself keeps the end slot (--cell-kept: 1) clear of the title. */
+    .sb-row-title > .ctx-badge-row[data-ctx] > :last-child:not(.df-name-suffix) { margin-inline-end: 6px; }
+    .sb-row-title > .ctx-badge-row[data-ctx]::after {
+      margin-inline: auto calc(var(--cell-kept, 0) * 4px);
+      transition: none;
+    }
     /* Its prompt cache expired: a timer in place of the tag. */
     .ctx-badge-row[data-ctx][data-ctx-expired]::after {
       content: ''; width: 14px; height: 14px; padding: 0; border-radius: 0; box-shadow: none;
@@ -50,13 +57,13 @@
       -webkit-mask: ${TIMER}; mask: ${TIMER};
     }
     /* Hovered (or focused from the keyboard): the idle time too; for an expired one, in place of the timer. */
-    [data-row]:is(:hover, :has(:focus-visible)) > .ctx-badge-row[data-ctx]::after { content: attr(data-ctx-full); }
-    [data-row]:is(:hover, :has(:focus-visible)) > .ctx-badge-row[data-ctx][data-ctx-expired]::after {
+    [data-row]:is(:hover, :has(:focus-visible)) .ctx-badge-row[data-ctx]::after { content: attr(data-ctx-full); }
+    [data-row]:is(:hover, :has(:focus-visible)) .ctx-badge-row[data-ctx][data-ctx-expired]::after {
       width: auto; height: 18px; padding: 0 7px; border-radius: 999px; -webkit-mask: none; mask: none;
       color: var(--cds-text-secondary, currentColor);
       background: color-mix(in srgb, var(--cds-text-secondary, #888) 14%, transparent);
     }
-    /* Make room only when the end slot is in use: a status icon, hover (⋯), or the selected row's ⋯. */
+    /* In the older rows, make room only when the end slot is in use: a status icon, hover (⋯), or the selected row's ⋯. */
     [data-row]:is(:hover, :has(:focus-visible), [data-menu-at-rest], [data-menu-open="true"],
         :has([data-row-decoration] > *)) > .ctx-badge-row[data-ctx]::after {
       margin-inline-end: calc(var(--df-row-ctl-inset, calc((var(--df-row-h, 32px) - var(--df-row-ctl, 24px)) / 2))
@@ -135,8 +142,9 @@
     const now = Date.now();
     paintRings(now);
     for (const row of document.querySelectorAll('[data-row-key^="code:local_"]')) {
-      const el = row.querySelector('[data-row-main-button]');
-      if (!el) continue;
+      const button = row.querySelector('[data-row-main-button]');
+      if (!button) continue;
+      const el = button.querySelector('.sb-row-title > [data-row-label]') ?? button;
       const d = data[row.dataset.rowKey.slice(5)];
       if (!d || d.tokens == null) {
         if (el.dataset.ctx) { delete el.dataset.ctx; delete el.dataset.ctxFull; delete el.dataset.ctxExpired; }
