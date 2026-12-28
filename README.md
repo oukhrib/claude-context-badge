@@ -23,15 +23,15 @@
 
 ## Why
 
-Every message in a Claude Code session re-sends the whole conversation. Claude's **prompt cache** makes that cheap and fast, but only for a while after the last reply: an hour on a Claude subscription, 5 minutes with an API key (Claude Code's defaults). Come back to a large session after the cache has expired and the entire context is processed again at full price, which costs more and uses up your plan's limits faster.
+Every message in a Claude Code session re-sends the whole conversation. Claude's **prompt cache** makes that cheap and fast, but only for a while after the last reply: an hour on a Claude subscription, 5 minutes with an API key (Claude Code's defaults). Come back to a large session after the cache has expired and the entire context is processed again at full price, which costs more and uses up your plan's limits faster. Claude Code can [compact an idle session](https://code.claude.com/docs/en/settings-reference#idlecompaction) before that happens, but by default only from 200k tokens, and only if your computer stays awake.
 
 The Claude desktop app doesn't show how big a session's context is or how long it has been idle. **Context Badge** adds both to every session in the sidebar (the idle time when you hover it), and a timer with the idle time once its cache has expired, so you can decide at a glance whether to `/compact`, start a fresh session, or get back to it while the cache is still warm.
 
 ## What it saves
 
-While a session's cache is warm, a message re-reads the conversation at a twentieth of the input price. Once the cache has expired, the same message writes the whole conversation to the cache again at twice the input price: 40 times as much for the same reply. On a subscription, that comes out of your 5-hour and weekly limits.
+While a session's cache is warm, a message re-reads the conversation at a twentieth of the input price. Once the cache has expired, the same message writes the whole conversation to the cache again at twice the input price: 40 times as much to read the same context. On a subscription, that comes out of your 5-hour and weekly limits.
 
-**One message into an expired session**, at API prices (December 2026, one-hour cache):
+**One message into an expired session** that wasn't compacted, at API prices (December 2026, one-hour cache):
 
 | Context | Sonnet 5.5 | Opus 5.5 |
 |---|---|---|
@@ -129,9 +129,9 @@ The color is the **lower** of the size level and the idle level. These are the d
 | 🟡 yellow | < 100k | 15–30 min | fine |
 | 🟠 orange | < 250k | 30–45 min | large, and its cache expires within 30 minutes: consider `/compact` |
 | 🔴 red | ≥ 250k | ≥ 45 min | very large, and its cache expires within 15 minutes: reply or `/compact` now |
-| ⏱ timer and idle time | any | cache expired | the next message processes the whole context again at full price |
+| ⏱ timer and idle time | any | cache expired | the next message processes the whole context again at full price, unless Claude Code [compacted it](#faq) while you were away |
 
-A 400k session you're actively working in stays blue. The same session left idle for 50 minutes turns red: its cache expires within 10 minutes. After that it shows a timer and the idle time, because the next message would re-process all 400k tokens.
+A 400k session you're actively working in stays blue. The same session left idle for 50 minutes turns red: its cache expires within 10 minutes. After that it shows a timer and the idle time, because the next message would re-process all 400k tokens, unless Claude Code compacted the session while you were away.
 
 The size steps follow long-context tests, where models answer measurably worse as the context grows past about 100k tokens.
 
@@ -184,7 +184,10 @@ To change more than the thresholds (colors, text, layout), run `ctx-badge edit`:
 Install Context Badge: every session in the Claude desktop sidebar then shows its current context size. The number is the session's latest turn as reported by Claude: input, cache reads, cache writes and output.
 
 **What happens when Claude's prompt cache expires?**
-Nothing visible in Claude, but the next message in that session processes the whole conversation again without the cache discount. For a session with hundreds of thousands of tokens, that one message costs much more than usual and counts more against your usage limits. The idle time on the badge tells you when that's about to happen, and the badge turns into a timer once it has.
+Nothing visible in Claude, but unless the session was compacted, the next message processes the whole conversation again without the cache discount. For a session with hundreds of thousands of tokens, that one message costs much more than usual and counts more against your usage limits. The idle time on the badge tells you when that's about to happen, and the badge turns into a timer once it has.
+
+**Doesn't Claude Code compact idle sessions by itself?**
+Sometimes. On a subscription's one-hour cache, [idle compaction](https://code.claude.com/docs/en/settings-reference#idlecompaction) (on by default) replaces a conversation you've left for about an hour with a summary. By default that's only from 200k tokens, and only if your computer stays awake until then. Smaller sessions are processed again in full; `CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS` lowers the threshold, down to 100k. Context Badge can't see whether a summary is ready: it shows the size of the session's last turn, so your next message into a very large session with a timer may cost less than that size suggests.
 
 **Should I `/compact` or start a new session?**
 If the session is orange or red and you still need its history, `/compact` summarizes it into a much smaller context. If the task is done, start fresh. Context Badge only shows the numbers; the decision is yours.
