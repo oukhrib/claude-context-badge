@@ -7,8 +7,11 @@
 
 extern void goMenuAction(int tag);
 extern void goAppReady(void);
+extern int goAutoUpdateOn(void);
 
-enum { A_REFRESH = 0, A_TOGGLE = 1, A_EDIT = 2, A_LOGIN = 3, A_UNINSTALL = 4, A_QUIT = 5, A_LOG = 6 };
+enum { A_REFRESH = 0, A_TOGGLE = 1, A_EDIT = 2, A_LOGIN = 3, A_UNINSTALL = 4, A_QUIT = 5, A_LOG = 6, A_UPDATE = 7 };
+
+static NSString *gVersion;
 
 // Menu bar glyph: a small pill with a dot and a line, like the badge itself. Template image, so it follows
 // the menu bar's light/dark appearance.
@@ -123,7 +126,7 @@ void showWebWindow(const char *url, const char *title) {
 
 @interface CBDelegate : NSObject <NSApplicationDelegate, NSMenuDelegate>
 @property(strong) NSStatusItem *item;
-@property(strong) NSMenuItem *line1, *line2, *toggle, *login;
+@property(strong) NSMenuItem *line1, *line2, *toggle, *login, *update;
 @end
 
 @implementation CBDelegate
@@ -149,8 +152,11 @@ void showWebWindow(const char *url, const char *title) {
     m.autoenablesItems = NO;
     m.delegate = self;
     NSMenuItem *title = [self info:m];
-    title.attributedTitle = [[NSAttributedString alloc] initWithString:@"Context Badge"
+    NSMutableAttributedString *name = [[NSMutableAttributedString alloc] initWithString:@"Context Badge"
         attributes:@{NSFontAttributeName: [NSFont boldSystemFontOfSize:13]}];
+    [name appendAttributedString:[[NSAttributedString alloc] initWithString:[@" " stringByAppendingString:gVersion]
+        attributes:@{NSFontAttributeName: [NSFont menuFontOfSize:13]}]];
+    title.attributedTitle = name;
     self.line1 = [self info:m];
     self.line2 = [self info:m];
     self.line1.title = @"Starting…";
@@ -161,6 +167,8 @@ void showWebWindow(const char *url, const char *title) {
     [self add:m title:@"Show Log" tag:A_LOG key:@""];
     [m addItem:[NSMenuItem separatorItem]];
     self.login = [self add:m title:@"Open at Login" tag:A_LOGIN key:@""];
+    self.update = [self add:m title:@"Update Automatically" tag:A_UPDATE key:@""];
+    self.update.toolTip = @"Checks GitHub every few hours and installs new versions of Context Badge";
     [self add:m title:@"Uninstall…" tag:A_UNINSTALL key:@""];
     [m addItem:[NSMenuItem separatorItem]];
     [self add:m title:@"Quit Context Badge" tag:A_QUIT key:@"q"];
@@ -180,6 +188,7 @@ void showWebWindow(const char *url, const char *title) {
     self.login.state = s == SMAppServiceStatusEnabled ? NSControlStateValueOn : NSControlStateValueOff;
     self.login.title = s == SMAppServiceStatusRequiresApproval ? @"Open at Login (approve in System Settings)"
                                                                : @"Open at Login";
+    self.update.state = goAutoUpdateOn() ? NSControlStateValueOn : NSControlStateValueOff;
     goMenuAction(A_REFRESH);
 }
 - (void)act:(NSMenuItem *)sender {
@@ -189,8 +198,9 @@ void showWebWindow(const char *url, const char *title) {
 
 static CBDelegate *gDelegate;
 
-void runApp(void) {
+void runApp(const char *version) {
     @autoreleasepool {
+        gVersion = [NSString stringWithUTF8String:version];
         NSApplication *app = [NSApplication sharedApplication];
         [app setActivationPolicy:NSApplicationActivationPolicyAccessory]; // no Dock icon
         gDelegate = [CBDelegate new];
@@ -263,4 +273,4 @@ void trashSelfAndQuit(void) {
         }];
 }
 
-void quitApp(void) { [NSApp terminate:nil]; }
+void quitApp(void) { dispatch_async(dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; }); }

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -138,6 +139,25 @@ func installSelf() error {
 	}
 	return nil
 }
+
+// Automatic updates (update.go).
+const updateAsset = "ctx-badge-linux-" + runtime.GOARCH
+
+// installUpdate puts the downloaded program in the installed one's place.
+func installUpdate(file, v string) error {
+	if err := checkRuns(file, v); err != nil {
+		return err
+	}
+	old := installedBin + ".old"
+	if err := swap(installedBin, file, old); err != nil { // both are in ~/.claude-ctx-badge
+		return err
+	}
+	os.Remove(old)
+	return nil
+}
+
+// restartSelf starts the new version; it waits for this one to quit (runMenuBar).
+func restartSelf() error { return startDetached(installedBin, "app") }
 
 func removeDesktopFiles() {
 	os.Remove(autostartFile)

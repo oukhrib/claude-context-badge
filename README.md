@@ -18,14 +18,14 @@
 </p>
 
 <p align="center">
-  <img src="docs/hero.png" alt="Claude desktop sidebar with a colored badge on each session showing its context size in tokens, its idle time on the hovered session, and a timer on sessions whose prompt cache has expired">
+  <img src="docs/hero.png" alt="Claude desktop sidebar with a colored badge on each session showing its context size in tokens, its idle time on the hovered session, and a timer with the idle time on sessions whose prompt cache has expired">
 </p>
 
 ## Why
 
 Every message in a Claude Code session re-sends the whole conversation. Claude's **prompt cache** makes that cheap and fast, but only for a while after the last reply: an hour on a Claude subscription, 5 minutes with an API key (Claude Code's defaults). Come back to a large session after the cache has expired and the entire context is processed again at full price, which costs more and uses up your plan's limits faster.
 
-The Claude desktop app doesn't show how big a session's context is or how long it has been idle. **Context Badge** adds both to every session in the sidebar (the idle time when you hover it), and a timer once its cache has expired, so you can decide at a glance whether to `/compact`, start a fresh session, or get back to it while the cache is still warm.
+The Claude desktop app doesn't show how big a session's context is or how long it has been idle. **Context Badge** adds both to every session in the sidebar (the idle time when you hover it), and a timer with the idle time once its cache has expired, so you can decide at a glance whether to `/compact`, start a fresh session, or get back to it while the cache is still warm.
 
 ## What it saves
 
@@ -55,9 +55,9 @@ The three individual analyses, all with the one-hour cache, average **11%**. At 
 
 **What to do when the badge changes.** In a [controlled test](https://github.com/inevolin/claude-code-usage-analysis) (Nov 2026, Opus 5.5, a 97k-token session), continuing after the cache had expired used 9.8 times what a new session used for the same fix (measured with the 5-minute cache; its author works out 11 times for the one-hour cache). `/compact` before the break brought that down to 2.5 times, and `/clear` with a three-line note to about 1. Anthropic's own advice is the same: [`/clear` between tasks, `/compact` before a break](https://claude.com/blog/maximizing-the-value-of-your-claude-code-sessions).
 
-- 🟠 **orange**: the cache expires within 15 minutes. Reply, or `/compact` now, while it is still cheap.
+- 🟠 **orange**, then 🔴 **red**: the cache of a large session expires within 30 minutes, then within 15. Reply, or `/compact` now, while it is still cheap.
 - ⏱ **timer**: the cache has expired. Start a new session with a short note. In that test, `/compact` after the break cost as much as continuing.
-- **the number**: the bigger the context, the more both of these cost.
+- **the number**: the bigger the context, the more all of these cost.
 
 **On Pro**, the same message takes five times the share of a limit that it takes on Max: [Max is 5 times Pro](https://claude.com/pricing), per 5 hours and per week.
 
@@ -66,16 +66,17 @@ The three individual analyses, all with the one-hour cache, average **11%**. At 
 ## Features
 
 - **Context size per session**: the tokens in the conversation's latest turn (`290k`), read from Claude Code's own transcripts
-- **Idle time per session**: how long since its last activity or reply (`38m`, `19h`, `2d`), shown when you hover over the session, so the sidebar isn't full of ticking clocks
-- **Calm colors**: a session only changes color once it is both big and idle, and the strongest default is orange, in the last 15 minutes before a big session's cache expires
+- **Idle time per session**: how long since its last activity or reply (`38m`, `19h`, `2d`), shown when you hover over the session, and always once its cache has expired
+- **Calm colors**: a session only changes color once it is both big and idle, so one you're working in stays blue; red is only for the largest ones, in the last 15 minutes before their cache expires
 - **Your own color rules**: choose the context size and idle time where each color starts, in a small window; Claude's badges follow within seconds, no restart
-- **Expired caches at a glance**: once a session's prompt cache has expired, its badge becomes a timer in the color of Claude's own icons, so the sessions that are still cheap to continue stand out. Context Badge reads each session's cache time (an hour or 5 minutes) from its transcript
+- **Expired caches at a glance**: once a session's prompt cache has expired, its badge becomes a timer and how long ago you used it (`3h`, `2d`), in the color of Claude's own icons. The sessions that are still cheap to continue stand out, and an old one is easy to find. Context Badge reads each session's cache time (an hour or 5 minutes) from its transcript
 - **Prompt box border**: the open session's prompt box gets a thin border in its badge's color after 30 idle minutes, and a gray one once its cache has expired; no text
 - **Live**: updates every 30 seconds, when you switch back to Claude, and as you scroll or switch sessions. When Claude opens before Context Badge (both at login, say), the badges appear within seconds of Context Badge starting
 - **Several Claude apps**: works with every Claude desktop app and data folder on the machine, including custom ones (`Claude-B`, …)
 - **Survives Claude updates**: when Claude ships a new web build, the badge is added to it within seconds and shows from the next start
-- **Menu bar app (macOS) and tray app (Windows, Linux)**: pause, color rules, open at login, one-click uninstall
-- **Private and local**: nothing leaves your computer, and no titles, prompts or replies are read or served
+- **Updates itself, if you want**: turn on **Update Automatically** in the menu and new versions install by themselves
+- **Menu bar app (macOS) and tray app (Windows, Linux)**: pause, color rules, updates, open at login, one-click uninstall
+- **Private and local**: nothing about you or your sessions leaves your computer, and no titles, prompts or replies are read or served
 - **One self-contained binary**: no Python, Node or other runtime to install
 
 ## Install
@@ -125,12 +126,12 @@ The color is the **lower** of the size level and the idle level. These are the d
 | Badge | Context size | Idle time | Meaning |
 |---|---|---|---|
 | 🔵 blue | < 50k | < 15 min | small, or in active use |
-| 🟢 green | < 100k | 15–45 min | fine |
-| 🟠 orange | < 250k | 45–60 min | large, and its cache expires within 15 minutes: consider `/compact` |
-| 🔴 red | ≥ 250k | ≥ 60 min | only with idle times of your own: with these, the cache has expired by then |
-| ⏱ timer | any | cache expired | the next message processes the whole context again at full price |
+| 🟡 yellow | < 100k | 15–30 min | fine |
+| 🟠 orange | < 250k | 30–45 min | large, and its cache expires within 30 minutes: consider `/compact` |
+| 🔴 red | ≥ 250k | ≥ 45 min | very large, and its cache expires within 15 minutes: reply or `/compact` now |
+| ⏱ timer and idle time | any | cache expired | the next message processes the whole context again at full price |
 
-A 400k session you're actively working in stays blue. The same session left idle for 50 minutes turns orange: its cache expires within 10 minutes. After that it shows a timer, because the next message would re-process all 400k tokens.
+A 400k session you're actively working in stays blue. The same session left idle for 50 minutes turns red: its cache expires within 10 minutes. After that it shows a timer and the idle time, because the next message would re-process all 400k tokens.
 
 The size steps follow long-context tests, where models answer measurably worse as the context grows past about 100k tokens.
 
@@ -143,7 +144,7 @@ When the session you have open has been idle for 30 minutes (2½ with a 5-minute
 ## The menu
 
 <p align="center">
-  <img src="docs/menu.png" width="540" alt="Context Badge menu bar menu with Pause Badge, Color Rules, Show Log, Open at Login and Uninstall">
+  <img src="docs/menu.png" width="540" alt="Context Badge menu bar menu with Pause Badge, Color Rules, Show Log, Open at Login, Update Automatically and Uninstall">
 </p>
 
 The macOS menu bar menu; the tray menu on Windows and Linux has the same items.
@@ -152,17 +153,28 @@ The macOS menu bar menu; the tray menu on Windows and Linux has the same items.
 - **Color Rules…**: choose the context size and idle time where each color starts
 - **Show Log**: what the helper did, for troubleshooting
 - **Open at Login** (Start at Login in the tray): on by default
+- **Update Automatically**: off by default; see [Updates](#updates)
 - **Uninstall…**: puts Claude's original file back, removes all settings and, on macOS, moves the app to the Trash
+
+## Updates
+
+Turn on **Update Automatically** in the menu (version 1.2 and later). Context Badge then checks GitHub for a new version right away and every 6 hours, installs it and starts it again by itself, usually within a few seconds. When the new version has a new badge, the menu says "Reopen Claude to load the new badge". Turn it off in the same place at any time.
+
+- **What it sends**: nothing about you, your computer or your sessions; it only downloads files from this repository's releases. While it's off, Context Badge makes no requests to the internet at all.
+- **What it accepts**: only a newer version whose checksum is signed with the developer's Apple Developer ID certificate, on every platform. On macOS the app's own signature is checked too.
+- **When it can't**: the menu says so and Show Log tells why, for example when the app is in a folder you can't write to. The version you have keeps running.
+
+To update by hand, quit Context Badge and [install](#install) the new version over the old one. The command-line helper for macOS (`ctx-badge install`) has no menu and doesn't update itself.
 
 ## Color rules
 
 <p align="center">
-  <img src="docs/rules.png" width="560" alt="Color Rules window: a context size and an idle time for blue, green and orange, and red for anything above">
+  <img src="docs/rules.png" width="560" alt="Color Rules window: a context size and an idle time for blue, yellow and orange, and red for anything above">
 </p>
 
-Choose **Color Rules…** in the menu (**⌘,** on macOS). Blue, green and orange each get a context size ("under 100k") and an idle time ("under 45 min"); anything above orange is red. Idle times go up to 60 minutes, how long Claude's prompt cache lasts. Click **Save** and the badges in Claude change within 30 seconds, or as soon as you click in Claude, without restarting it. **Defaults** puts back the values in the table above.
+Choose **Color Rules…** in the menu (**⌘,** on macOS). Blue, yellow and orange each get a context size ("under 100k") and an idle time ("under 30 min"); anything above orange is red. Idle times go up to 60 minutes, how long Claude's prompt cache lasts. Click **Save** and the badges in Claude change within 30 seconds, or as soon as you click in Claude, without restarting it. **Defaults** puts back the values in the table above.
 
-The rules are saved in `~/.claude-ctx-badge/color-rules.json`, which you can also write by hand (for example on a Linux desktop without a tray): `{"tokens": [50000, 100000, 250000], "minutes": [15, 45, 60]}`. `ctx-badge status` shows the rules in use.
+The rules are saved in `~/.claude-ctx-badge/color-rules.json`, which you can also write by hand (for example on a Linux desktop without a tray): `{"version": 2, "tokens": [50000, 100000, 250000], "minutes": [15, 30, 45]}`. `ctx-badge status` shows the rules in use.
 
 To change more than the thresholds (colors, text, layout), run `ctx-badge edit`: it copies the built-in badge to `~/.claude-ctx-badge/badge.js` and opens it. Save, wait about 10 seconds, then quit and reopen Claude. Your own copy doesn't follow Color Rules or get later improvements to the built-in badge; to go back, delete it, or click **Use the built-in badge** in Color Rules (it keeps your file under another name).
 
@@ -180,11 +192,14 @@ If the session is orange or red and you still need its history, `/compact` summa
 **Can I change when a badge turns orange or red?**
 Yes: menu → **Color Rules…** sets the context size and idle time for each color. For example, with a 1M-token context you may want orange to start at 500k instead of 100k. The badges follow within 30 seconds.
 
+**How do I sort the sessions in the sidebar?**
+Claude does that itself: open **Group and sort** on a section and choose **Sort by**: last updated, created or name. Each section has its own. If you have dragged a section's sessions into an order of your own, new activity no longer moves them until you choose a **Sort by** again.
+
 **Does it work with the Claude Code CLI in the terminal?**
 No. It decorates the session list of the Claude desktop app (Code tab). The CLI has no sidebar to add badges to.
 
 **Does it send my data anywhere?**
-No. A small helper on your computer reads token counts and timestamps from Claude Code's local files and serves them only to `127.0.0.1`. It never reads or serves session titles, prompts or replies, and makes no network requests.
+No. A small helper on your computer reads token counts and timestamps from Claude Code's local files and serves them only to `127.0.0.1`. It never reads or serves session titles, prompts or replies. If you turn on **Update Automatically**, it also downloads new versions from GitHub, and sends nothing about you; otherwise it makes no requests to the internet.
 
 **I installed it but don't see any numbers.**
 Quit Claude (⌘Q) and open it again. A reload (⌘R) reuses the copy of Claude's start-up script that's already in memory, so the badge only appears once Claude starts again. The menu says "Badge on" once Claude is really showing it. On Windows, make sure Claude has really quit (also from its icon by the clock, if it has one): the badge is added while it's closed.
@@ -193,7 +208,7 @@ Quit Claude (⌘Q) and open it again. A reload (⌘R) reuses the copy of Claude'
 No. Until Context Badge answers, the badge in Claude asks it for data every 2 seconds (for Claude's first 3 minutes, then every 30), so the badges appear within seconds of Context Badge starting. Claude needs reopening only when an update it got as it started replaced every script carrying the badge; the menu then says "reopen Claude to show it".
 
 **Will a Claude update break it?**
-New Claude web builds are picked up automatically, whatever they name their files: Context Badge doesn't look for Claude's scripts by name, but by how they import each other (see How it works). The badge rides on Claude's most imported scripts and on up to 32 others that are likely to come through an update unchanged, so an update usually keeps some of them and the badges stay. When an update replaces all of them, Context Badge adds the badge to the new ones within a minute, and the badges are back the next time Claude starts (the menu says "reopen Claude to show it"). If Anthropic changes the sidebar's structure, or how Claude loads its scripts (for example, no longer from its web cache), the badges may stop appearing until Context Badge is updated; Claude itself keeps working normally.
+New Claude web builds are picked up automatically, whatever they name their files: Context Badge doesn't look for Claude's scripts by name, but by how they import each other (see How it works). The badge rides on Claude's most imported scripts and on up to 32 others that are likely to come through an update unchanged, so an update usually keeps some of them and the badges stay. When an update replaces all of them, Context Badge adds the badge to the new ones within a minute, and the badges are back the next time Claude starts (the menu says "reopen Claude to show it"). If Anthropic changes the sidebar's structure, or how Claude loads its scripts (for example, no longer from its web cache), the badges may stop appearing until Context Badge is updated (by itself, with [Update Automatically](#updates) on); Claude itself keeps working normally.
 
 **Is this made by Anthropic?**
 No. It's an unofficial community tool and isn't affiliated with or endorsed by Anthropic.
@@ -235,6 +250,7 @@ ctx-badge patch       add the badge now
 ctx-badge restore     put Claude's original file back and pause
 ctx-badge edit        change the badge's code (colors, text, layout)
 ctx-badge serve       run the helper in the foreground
+ctx-badge version     print the version
 ctx-badge install     install for this user (starts at login)
 ctx-badge uninstall   remove everything
 ```

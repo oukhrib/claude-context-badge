@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -247,6 +248,7 @@ func setAutostart(on bool) error {
 // installSelf: the first run turns on start at login (for this copy, where it is); later runs keep that
 // entry pointing at this copy, in case it moved.
 func installSelf() error {
+	go removeOldExe()
 	if !fileExists(firstRunFlag) {
 		if err := setAutostart(true); err != nil {
 			return err
@@ -257,6 +259,48 @@ func installSelf() error {
 		return setAutostart(true)
 	}
 	return nil
+}
+
+// Automatic updates (update.go).
+var updateAsset = map[string]string{
+	"amd64": "ContextBadge-windows-x64.exe", "arm64": "ContextBadge-windows-arm64.exe"}[runtime.GOARCH]
+
+// installUpdate puts the downloaded program in this one's place, under this one's name. Windows doesn't let
+// a running program's file be replaced, but it can be renamed.
+func installUpdate(file, v string) error {
+	if err := checkRuns(file, v); err != nil {
+		return err
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	next := exe + ".new" // next to it: the download may be on another drive
+	defer os.Remove(next)
+	if err := copyFile(file, next, 0o755); err != nil {
+		return err
+	}
+	return swap(exe, next, exe+".old")
+}
+
+// restartSelf starts the new version; it waits for this one to quit (runMenuBar).
+func restartSelf() error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	return startDetached(exe, "app")
+}
+
+// removeOldExe deletes what an update left behind, once the version it replaced has quit.
+func removeOldExe() {
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	for i := 0; i < 30 && fileExists(exe+".old") && os.Remove(exe+".old") != nil; i++ {
+		time.Sleep(time.Second)
+	}
 }
 
 func removeDesktopFiles() {

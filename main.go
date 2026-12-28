@@ -6,6 +6,7 @@
 //	ctx-badge patch       patch Claude's start-up script now (turns auto-patching back on)
 //	ctx-badge restore     put Claude's original file back and stop auto-patching
 //	ctx-badge status      show what is patched
+//	ctx-badge version     print the version
 //	ctx-badge edit        open your own copy of the badge's code (~/.claude-ctx-badge/badge.js)
 //
 // How: GET /badge returns {"sessions": {local_id: {"tokens": n, "last": ms}}, "rules": {…}} (no titles or
@@ -281,22 +282,29 @@ func stockBadge(b []byte) bool {
 		"f64b649e0633fa2f9565c8e91642295bfbc4e63c66c9d029a357588d8e2fd31c": true, // 1.0.2
 		"67dbd5f33ddb87cf0a136430cf64a4e3b251768f91f956dcd63e3e4f0f6a3d10": true, // 1.0.3, Windows test build
 		"5ceabb82d456fa35afc1a8388b56d4fba09f9bb42c993b0e0551fc9586f4c5e5": true, // 1.1.0
+		"6d02bfec7fb24cc6259045498c188a4ab8956632d46d2a99aa850abd2db4dc0e": true, // 1.1.1
+		"c6b67cd2bbb45a90c1805b9305546f3a3c33e50507c7fb25d94d2ab7bfb084db": true, // 1.1.2
 	}[hex.EncodeToString(sum[:])]
 }
 
 // injection is the code appended to a start-up script: the badge, run in Claude's top window by the first
 // of the scripts carrying it (startup.go). A script may run before the page has a body (a preload helper
 // runs before the app does); the badge then waits for it. In a worker (some carriers are workers' scripts)
-// it does nothing.
+// it does nothing. __ctxBadgeStarted says which badge runs; the badge sends it along when it asks for data.
 func injection(badge []byte) []byte {
 	var src bytes.Buffer
 	src.WriteString("try{if(typeof window!=='undefined'&&window.top===window&&!window.__ctxBadgeStarted){" +
-		"window.__ctxBadgeStarted=1;const run=()=>{try{")
+		"window.__ctxBadgeStarted='" + badgeID(badge) + "';const run=()=>{try{")
 	src.Write(badge)
 	src.WriteString("\n}catch(e){console.warn('[ctx-badge]',e)}};" +
 		"document.body?run():document.addEventListener('DOMContentLoaded',run,{once:true})}}" +
 		"catch(e){console.warn('[ctx-badge]',e)}\n")
 	return src.Bytes()
+}
+
+func badgeID(badge []byte) string {
+	sum := sha256.Sum256(badge)
+	return hex.EncodeToString(sum[:])[:12]
 }
 
 func badgeTag(badge []byte) []byte {
@@ -842,7 +850,7 @@ func status() {
 	step := func(i int) string {
 		return strconv.FormatFloat(float64(rules.Tokens[i])/1000, 'f', -1, 64) + "k / " + strconv.Itoa(rules.Minutes[i]) + " min"
 	}
-	fmt.Printf("color rules (%s): blue under %s, green under %s, orange under %s, then red\n", from, step(0), step(1), step(2))
+	fmt.Printf("color rules (%s): blue under %s, yellow under %s, orange under %s, then red\n", from, step(0), step(1), step(2))
 }
 
 func edit() error {
@@ -908,6 +916,8 @@ func main() {
 		}
 	case "status":
 		status()
+	case "version":
+		fmt.Println(version)
 	case "edit":
 		err = edit()
 	default:
@@ -926,6 +936,7 @@ const usage = `ctx-badge — context size + idle time on every Claude desktop si
   ctx-badge install     install for this user (starts at login) and add the badge
   ctx-badge uninstall   put Claude's original file back and remove everything
   ctx-badge status      show what is patched
+  ctx-badge version     print the version
   ctx-badge edit        change the badge's code (for colors, use Color Rules in the app's menu)
   ctx-badge patch       patch Claude now (turns auto-patching back on)
   ctx-badge restore     put Claude's original file back and pause auto-patching

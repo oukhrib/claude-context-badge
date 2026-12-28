@@ -1,8 +1,8 @@
 package main
 
 // Color rules: where each badge color starts, for context size and for idle time. A badge takes the lower
-// of its two colors (blue, green, orange, red), so a big session only turns red once it has also sat idle.
-// By default only after an hour, when its prompt cache has expired and the badge shows a timer instead.
+// of its two colors (blue, yellow, orange, red), so a big session only turns red once it has also sat idle.
+// Once its prompt cache has expired, the badge shows a timer and the idle time instead, whatever the rules.
 // The badge gets the rules along with its data (GET /badge), so a change shows without restarting Claude.
 // The Color Rules window (menu → Color Rules…) is a page this helper serves (GET /rules).
 
@@ -27,20 +27,24 @@ import (
 //go:embed rules.html
 var rulesPage string
 
-// colorRules: blue below Tokens[0] (and Minutes[0] idle), green below [1], orange below [2], then red.
+// colorRules: blue below Tokens[0] (and Minutes[0] idle), yellow below [1], orange below [2], then red.
 type colorRules struct {
 	Tokens  [3]int `json:"tokens"`
 	Minutes [3]int `json:"minutes"`
 }
 
 var (
-	defaultRules = colorRules{Tokens: [3]int{50_000, 100_000, 250_000}, Minutes: [3]int{15, 45, 60}}
+	defaultRules = colorRules{Tokens: [3]int{50_000, 100_000, 250_000}, Minutes: [3]int{15, 30, 45}}
 	rulesFile    = filepath.Join(stateDir, "color-rules.json")
 
 	// rulesKey is part of the window's address. Other web pages can't know it, so they can't use the page.
 	rulesKey = newKey()
 	// lastRulesHit: when a badge that reads the rules (1.1 and later) last asked for data (unix ns).
 	lastRulesHit atomic.Int64
+	// lastRulesPage: when the Color Rules window last loaded or saved (unix ns).
+	lastRulesPage atomic.Int64
+	// lastOldBadge: when a badge other than the current built-in one last asked for data (unix ns).
+	lastOldBadge atomic.Int64
 )
 
 func newKey() string {
@@ -75,12 +79,27 @@ func loadRules() colorRules {
 	if err != nil {
 		return defaultRules
 	}
-	var r colorRules
-	if json.Unmarshal(b, &r) != nil || r.check() != nil {
+	var f savedRules
+	if json.Unmarshal(b, &f) != nil {
 		return defaultRules
 	}
-	return r
+	if f.Version < 2 && f.Minutes == oldMinutes {
+		f.Minutes = defaultRules.Minutes
+	}
+	if f.check() != nil {
+		return defaultRules
+	}
+	return f.colorRules
 }
+
+// savedRules is the rules' file. Before 1.2 (no version) it held the default idle times of then even when
+// only the sizes had been changed, so those follow the new defaults.
+type savedRules struct {
+	Version int `json:"version"`
+	colorRules
+}
+
+var oldMinutes = [3]int{15, 45, 60}
 
 // saveRules saves the rules. Saving the defaults removes the file, so they follow any later defaults.
 func saveRules(r colorRules) error {
@@ -93,7 +112,7 @@ func saveRules(r colorRules) error {
 		}
 		return nil
 	}
-	b, _ := json.MarshalIndent(r, "", "  ")
+	b, _ := json.MarshalIndent(savedRules{2, r}, "", "  ")
 	return writeAtomic(rulesFile, append(b, '\n'), 0o644)
 }
 
@@ -108,6 +127,9 @@ func routes(mux *http.ServeMux) {
 func handleBadge(w http.ResponseWriter, r *http.Request) {
 	if badgeAsked(r) {
 		lastRulesHit.Store(time.Now().UnixNano())
+		if customBadge() == "" && r.URL.Query().Get("v") != badgeID(defaultBadge) {
+			lastOldBadge.Store(time.Now().UnixNano())
+		}
 	}
 	sendJSON(w, struct {
 		Sessions map[string]sessionInfo `json:"sessions"`
@@ -131,6 +153,7 @@ func fromRulesWindow(r *http.Request, key string) bool {
 const staleWindow = "This window is out of date: open Color Rules again from the Context Badge menu."
 
 func handleRules(w http.ResponseWriter, r *http.Request) {
+	lastRulesPage.Store(time.Now().UnixNano())
 	switch r.Method {
 	case http.MethodGet:
 		if !fromRulesWindow(r, r.URL.Query().Get("key")) {

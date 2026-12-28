@@ -48,6 +48,7 @@ func startBackground() {
 	serving.Store(err == nil) // before appWatch starts
 	go serveLoop(ln, err)
 	go appWatch()
+	go updateWatch()
 }
 
 func serveLoop(ln net.Listener, err error) {
@@ -165,8 +166,15 @@ func statusLines() (l1, l2 string, paused bool) {
 	default:
 		l1 = fmt.Sprintf("Badge on · %d sessions%s", n, apps)
 	}
+	updateErr, _ := updateError.Load().(string)
+	// The badge asks every 30 s (about once a minute while Claude's window is hidden).
+	oldBadge := live && !paused && time.Since(time.Unix(0, lastOldBadge.Load())) < 75*time.Second
 	switch { // the reopen hint in l2 matters more than a one-off notice
 	case l2 != "":
+	case updateErr != "":
+		l2 = updateErr
+	case oldBadge:
+		l2 = "Reopen Claude to load the new badge"
 	case note != "":
 		l2 = note
 	default:

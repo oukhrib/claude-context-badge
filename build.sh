@@ -5,10 +5,11 @@
 #   dist/ctx-badge            the same program, for the command-line installer
 #   dist/ctx-badge-linux-*    Linux (x86_64, arm64): run it once; it adds a tray icon and starts at login
 #   dist/ContextBadge-windows-*.exe   Windows (x64, ARM64): the same, from wherever the .exe is
+#   dist/update.p7            what "Update Automatically" reads (signed builds only): upload it with the rest
 #
 # Signing: ad-hoc by default (fine for your own Mac; downloaded copies need "Open Anyway" in
 # System Settings → Privacy & Security). For a download that opens normally, sign and notarize:
-#   CODESIGN_ID="Developer ID Application: Your Name (TEAMID)" NOTARY_PROFILE=your-notarytool-profile ./build.sh
+#   VERSION=1.2.3 CODESIGN_ID="Developer ID Application: Your Name (TEAMID)" NOTARY_PROFILE=your-notarytool-profile ./build.sh
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -92,4 +93,21 @@ for arch in amd64 arm64; do
   CGO_ENABLED=0 GOOS=windows GOARCH=$arch go build -trimpath -ldflags "-s -w -H=windowsgui -X main.version=$VERSION" -o "dist/ContextBadge-windows-$name.exe" .
 done
 echo "built dist/ContextBadge-windows-x64.exe, dist/ContextBadge-windows-arm64.exe"
+# What "Update Automatically" reads: the version and each download's SHA-256, signed with the Developer ID
+# certificate (update.go accepts no other). Without CODESIGN_ID there is none, and nobody updates to the build.
+if [ -n "${CODESIGN_ID:-}" ]; then
+  python3 - "$VERSION" > dist/update.json <<'PY'
+import hashlib, json, os, sys
+names = ["ContextBadge.zip", "ctx-badge-linux-amd64", "ctx-badge-linux-arm64",
+         "ContextBadge-windows-x64.exe", "ContextBadge-windows-arm64.exe"]
+files = {}
+for n in names:
+    data = open(os.path.join("dist", n), "rb").read()
+    files[n] = {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
+print(json.dumps({"version": sys.argv[1], "files": files}, indent=1))
+PY
+  security cms -S -H SHA256 -N "$CODESIGN_ID" -i dist/update.json -o dist/update.p7
+  rm dist/update.json
+  echo "built dist/update.p7"
+fi
 echo "built $APP ($(lipo -archs "$APP/Contents/MacOS/ContextBadge")), dist/ContextBadge.zip ($(du -h dist/ContextBadge.zip | cut -f1))"

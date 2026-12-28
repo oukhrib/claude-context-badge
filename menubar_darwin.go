@@ -4,7 +4,7 @@ package main
 #cgo CFLAGS: -fobjc-arc -mmacosx-version-min=13.0
 #cgo LDFLAGS: -framework AppKit -framework ServiceManagement -framework WebKit -mmacosx-version-min=13.0
 #include <stdlib.h>
-void runApp(void);
+void runApp(const char *version);
 void showWebWindow(const char *url, const char *title);
 void setStatus(const char *l1, const char *l2, int paused);
 int loginItemStatus(void);
@@ -40,7 +40,8 @@ func runMenuBar() {
 		C.free(unsafe.Pointer(a))
 		C.free(unsafe.Pointer(b))
 	}
-	C.runApp()
+	quitSelf = func() { C.quitApp() }
+	C.runApp(cs(version))
 }
 
 func cs(s string) *C.char { return C.CString(s) }
@@ -72,6 +73,7 @@ func showPage(url, title string) {
 //export goAppReady
 func goAppReady() {
 	logf("Context Badge %s started", version)
+	justUpdated()
 	removeLegacyAgents() // the app replaces the command-line helper (same port)
 	if !fileExists(firstRunFlag) {
 		if !strings.HasPrefix(C.GoString(C.bundlePath()), "/Applications/") &&
@@ -116,5 +118,15 @@ func goMenuAction(tag C.int) {
 		C.quitApp()
 	case 6:
 		openLog(logPath)
+	case 7: // update automatically
+		setAutoUpdate(!autoUpdateOn())
 	}
+}
+
+//export goAutoUpdateOn
+func goAutoUpdateOn() C.int {
+	if autoUpdateOn() {
+		return 1
+	}
+	return 0
 }

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -60,6 +61,80 @@ func removeLegacyAgents() {
 			logf("removed the older %s helper", l)
 		}
 	}
+}
+
+// ── Automatic updates (update.go) ──
+
+const updateAsset = "ContextBadge.zip"
+
+// appRequirement is what macOS has to find in the new app's signature: Context Badge, signed by its
+// developer with a Developer ID certificate from Apple.
+const appRequirement = `=identifier "dev.ctxbadge.ContextBadge" and anchor apple generic and ` +
+	`certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "` + updateTeam + `"`
+
+// appPath: the .app this program runs from.
+func appPath() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	i := strings.LastIndex(exe, ".app/Contents/MacOS/")
+	if i < 0 {
+		return "", errors.New("not running from an app")
+	}
+	return exe[:i+len(".app")], nil
+}
+
+// installUpdate puts the downloaded app in this one's place.
+func installUpdate(zip, v string) error {
+	app, err := appPath()
+	if err != nil {
+		return err
+	}
+	if strings.Contains(app, "/AppTranslocation/") {
+		return errors.New("macOS runs this copy from a read-only place: move Context Badge to Applications and open it there")
+	}
+	run := func(name string, args ...string) error {
+		if out, err := exec.Command(name, args...).CombinedOutput(); err != nil {
+			return fmt.Errorf("%s: %w: %s", filepath.Base(name), err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}
+	dir := filepath.Join(filepath.Dir(zip), "new")
+	if err := run("/usr/bin/ditto", "-x", "-k", zip, dir); err != nil {
+		return err
+	}
+	unpacked := filepath.Join(dir, "Context Badge.app")
+	if err := run("/usr/bin/codesign", "--verify", "--deep", "--strict", "-R", appRequirement, unpacked); err != nil {
+		return err
+	}
+	if err := checkRuns(filepath.Join(unpacked, "Contents", "MacOS", "ContextBadge"), v); err != nil {
+		return err
+	}
+	// Next to the app first, so that the swap itself is two renames.
+	next, old := filepath.Join(filepath.Dir(app), ".Context Badge.new.app"), filepath.Join(filepath.Dir(app), ".Context Badge.old.app")
+	os.RemoveAll(next)
+	defer os.RemoveAll(next)
+	if err := run("/usr/bin/ditto", unpacked, next); err != nil {
+		return err
+	}
+	if err := swap(app, next, old); err != nil {
+		return err
+	}
+	os.RemoveAll(old)
+	return nil
+}
+
+// restartSelf opens the app again once this one has quit.
+func restartSelf() error {
+	app, err := appPath()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command("/bin/sh", "-c", `while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; exec /usr/bin/open -n "$2"`,
+		"sh", strconv.Itoa(os.Getpid()), app)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	return cmd.Start()
 }
 
 func launchctl(args ...string) error {

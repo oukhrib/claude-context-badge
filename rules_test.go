@@ -68,6 +68,24 @@ func TestSaveAndLoadRules(t *testing.T) {
 	}
 }
 
+// Before 1.2 a saved file kept the default idle times of then, even when only the sizes were changed.
+func TestOldIdleDefaultsFollowTheNewOnes(t *testing.T) {
+	useTempState(t)
+	os.WriteFile(rulesFile, []byte(`{"tokens":[50000,100000,400000],"minutes":[15,45,60]}`), 0o644)
+	want := colorRules{Tokens: [3]int{50_000, 100_000, 400_000}, Minutes: defaultRules.Minutes}
+	if got := loadRules(); got != want {
+		t.Fatalf("got %+v", got)
+	}
+	os.WriteFile(rulesFile, []byte(`{"tokens":[50000,100000,400000],"minutes":[10,45,60]}`), 0o644)
+	if got := loadRules(); got.Minutes != [3]int{10, 45, 60} {
+		t.Fatalf("changed idle times were replaced: %+v", got)
+	}
+	chosen := colorRules{Tokens: [3]int{50_000, 100_000, 400_000}, Minutes: oldMinutes} // picked in 1.2 or later
+	if err := saveRules(chosen); err != nil || loadRules() != chosen {
+		t.Fatalf("saved %+v, loaded %+v (%v)", chosen, loadRules(), err)
+	}
+}
+
 func TestStockBadges(t *testing.T) {
 	dir := useTempState(t)
 	if !stockBadge(defaultBadge) || stockBadge([]byte("// mine")) {
@@ -107,7 +125,7 @@ func TestRulesPage(t *testing.T) {
 	}
 	w := request("GET", "/rules?key="+rulesKey, host, nil, "")
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"key":"`+rulesKey+`"`) ||
-		!strings.Contains(w.Body.String(), `"rules":{"tokens":[50000,100000,250000],"minutes":[15,45,60]}`) ||
+		!strings.Contains(w.Body.String(), `"rules":{"tokens":[50000,100000,250000],"minutes":[15,30,45]}`) ||
 		strings.Contains(w.Body.String(), "/*DATA*/") || w.Header().Get("Access-Control-Allow-Origin") != "" ||
 		!strings.Contains(w.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") {
 		t.Fatalf("page: %d %v", w.Code, w.Header())

@@ -15,6 +15,11 @@ import (
 func runMenuBar() {
 	logToFile()
 	logf("Context Badge %s started", version)
+	if justUpdated() != "" { // the version this one replaces is quitting
+		for i := 0; i < 60 && helperUp(); i++ {
+			time.Sleep(250 * time.Millisecond)
+		}
+	}
 	if helperUp() {
 		alert("Context Badge", "Context Badge is already running: look for its icon by the clock or in the panel.")
 		return
@@ -25,9 +30,11 @@ func runMenuBar() {
 	if !trayAvailable() {
 		// No desktop session (e.g. started over SSH): run without a tray icon.
 		logf("no tray available; running without a tray icon")
+		quitSelf = func() { os.Exit(0) }
 		startBackground()
 		select {}
 	}
+	quitSelf = systray.Quit
 	systray.Run(onTrayReady, func() {})
 }
 
@@ -35,7 +42,7 @@ func onTrayReady() {
 	systray.SetIcon(trayIcon)
 	systray.SetTooltip("Context Badge")
 
-	title := systray.AddMenuItem("Context Badge", "")
+	title := systray.AddMenuItem("Context Badge "+version, "")
 	title.Disable()
 	line1 := systray.AddMenuItem("Starting…", "")
 	line1.Disable()
@@ -48,6 +55,7 @@ func onTrayReady() {
 	showLog := systray.AddMenuItem("Show Log", "")
 	systray.AddSeparator()
 	login := systray.AddMenuItemCheckbox("Start at Login", "", autostartEnabled())
+	autoUpdate := systray.AddMenuItemCheckbox("Update Automatically", "Checks GitHub every few hours and installs new versions", autoUpdateOn())
 	uninst := systray.AddMenuItem("Uninstall…", "Restore Claude's file and remove Context Badge")
 	systray.AddSeparator()
 	quit := systray.AddMenuItem("Quit Context Badge", "")
@@ -92,6 +100,14 @@ func onTrayReady() {
 				} else {
 					login.Uncheck()
 				}
+			case <-autoUpdate.ClickedCh:
+				setAutoUpdate(!autoUpdateOn())
+				if autoUpdateOn() {
+					autoUpdate.Check()
+				} else {
+					autoUpdate.Uncheck()
+				}
+				go updateStatus()
 			case <-uninst.ClickedCh:
 				if !confirm("Uninstall Context Badge?", uninstallText) {
 					continue
