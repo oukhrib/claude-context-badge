@@ -29,9 +29,9 @@ The Claude desktop app doesn't show how big a session's context is or how long i
 
 ## What it saves
 
-While a session's cache is warm, a message re-reads the conversation at a twentieth of the input price. Once the cache has expired, the same message writes the whole conversation to the cache again at twice the input price: 40 times as much to read the same context. On a subscription, that comes out of your 5-hour and weekly limits.
+While a session's cache is warm, a message re-reads the conversation at a twentieth of the input price. Once the cache has expired, the same message writes the conversation to the cache again at twice the input price: up to 40 times as much for the same context. On a subscription, that comes out of your 5-hour and weekly limits.
 
-**One message into an expired session** that wasn't compacted, at API prices (December 2026, one-hour cache):
+**The most it costs to process an expired session's context again** (not compacted, at API prices, December 2026, one-hour cache):
 
 | Context | Sonnet 5.5 | Opus 5.5 |
 |---|---|---|
@@ -40,7 +40,9 @@ While a session's cache is warm, a message re-reads the conversation at a twenti
 | 250k | $1.00 | $2.00 |
 | 500k | $2.00 | $4.00 |
 
-126k is the median context of a Claude Code request in a [University of Washington study](https://arxiv.org/abs/2606.30560) of 37 Claude Code users. Anthropic puts the average at [about $13 per developer per active day](https://code.claude.com/docs/en/costs), so one such message is 4% to 8% of an average day, and two of them (the next morning, after lunch) are 8% to 16%.
+126k is the median context of a Claude Code request in a [University of Washington study](https://arxiv.org/abs/2606.30560) of 37 Claude Code users. Anthropic puts the average at [about $13 per developer per active day](https://code.claude.com/docs/en/costs), so one such message is up to 4% (Sonnet) or 8% (Opus) of an average day, and two of them (the next morning, after lunch) up to 8% or 16%.
+
+That is when nothing of the session is still cached. In the author's logs, about 40k tokens at the start of a session usually still were, so the context cost about 25 times as much below 125k tokens and 36 times above 300k (174 returns in December 2026).
 
 **Measured in real logs**: the share of usage that went to processing a conversation again after a pause.
 
